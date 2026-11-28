@@ -3,6 +3,8 @@
 namespace App\Services\Agent\Status;
 
 use App\Contracts\Agent\Status\AgentStatusServiceInterface;
+use App\Contracts\Agent\Telemetry\AgentTelemetryInterface;
+use App\Services\Agent\Telemetry\NullAgentTelemetry;
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Psr\Log\LoggerInterface;
 
@@ -42,10 +44,18 @@ class AgentStatusService implements AgentStatusServiceInterface
     private float $cycleStarted = 0.0;
     private bool $pendingNext = false;
 
+    /** Token totals of the running cycle (for the status bar and the "last" summary). */
+    private array $cycleTokens = ['input' => 0, 'output' => 0];
+
+    private AgentTelemetryInterface $telemetry;
+
     public function __construct(
         private readonly Cache $cache,
         private readonly LoggerInterface $logger,
+        // Optional: no-op when TelemetryServiceProvider isn't registered
+        ?AgentTelemetryInterface $telemetry = null,
     ) {
+        $this->telemetry = $telemetry ?? new NullAgentTelemetry();
     }
 
     // ── Cycle lifecycle ─────────────────────────────────────────────────────
@@ -58,8 +68,17 @@ class AgentStatusService implements AgentStatusServiceInterface
             $this->steps        = [];
             $this->cycleStarted = microtime(true);
             $this->pendingNext  = false;
+            $this->cycleTokens  = ['input' => 0, 'output' => 0];
+            $this->telemetry->cycleStarted($presetId);
             $this->publish();
         });
+    }
+
+    public function describeCycle(array $attributes): void
+    {
+        if ($this->presetId !== null) {
+            $this->telemetry->cycleAttributes($attributes);
+        }
     }
 
     public function endCycle(string $outcome, array $extra = []): void
@@ -77,13 +96,17 @@ class AgentStatusService implements AgentStatusServiceInterface
             }
 
             $presetId = $this->presetId;
+            $totalMs  = (int) round(($now - $this->cycleStarted) * 1000);
 
             $last = [
                 'outcome'  => $outcome,
-                'total_ms' => (int) round(($now - $this->cycleStarted) * 1000),
+                'total_ms' => $totalMs,
                 'ended_at' => $this->ms($now),
                 'steps'    => $this->steps,
+                'tokens'   => $this->cycleTokens,
             ];
+
+            $this->telemetry->cycleEnded($outcome, $extra, $totalMs);
 
             // A continuation was requested during this cycle -> it's queued now.
             $state = $this->pendingNext ? 'queued' : $outcome;
@@ -124,13 +147,51 @@ class AgentStatusService implements AgentStatusServiceInterface
     public function track(string $phase, ?string $label, callable $fn): mixed
     {
         $entered = $this->enter($phase, $label);
+        $error   = null;
 
         try {
             return $fn();
+        } catch (\Throwable $e) {
+            $error = $e;
+            throw $e;
         } finally {
             if ($entered) {
-                $this->leave();
+                $this->leave($error);
             }
+        }
+    }
+
+    public function usage(string $provider, ?string $model, array $tokens): void
+    {
+        $this->safe(function () use ($provider, $model, $tokens) {
+            if ($this->presetId === null) {
+                return;
+            }
+            $in  = (int) ($tokens['input'] ?? 0);
+            $out = (int) ($tokens['output'] ?? 0);
+
+            $this->cycleTokens['input']  += $in;
+            $this->cycleTokens['output'] += $out;
+
+            // Attribute to the nearest phase that is shown in the timeline
+            for ($i = count($this->stack) - 1; $i >= 0; $i--) {
+                $step = $this->stack[$i]['step'];
+                if ($step !== null && isset($this->steps[$step])) {
+                    $this->steps[$step]['tokens_in']  = ($this->steps[$step]['tokens_in'] ?? 0) + $in;
+                    $this->steps[$step]['tokens_out'] = ($this->steps[$step]['tokens_out'] ?? 0) + $out;
+                    break;
+                }
+            }
+
+            $this->telemetry->modelUsage($provider, $model, $tokens);
+            $this->publish();
+        });
+    }
+
+    public function event(string $name, array $attributes = []): void
+    {
+        if ($this->presetId !== null) {
+            $this->telemetry->event($name, $attributes);
         }
     }
 
@@ -145,6 +206,7 @@ class AgentStatusService implements AgentStatusServiceInterface
             if ($this->stack[$i]['step'] !== null) {
                 $this->steps[$this->stack[$i]['step']]['label'] = $label;
             }
+            $this->telemetry->phaseLabel($label);
             $this->publish();
         });
     }
@@ -171,6 +233,7 @@ class AgentStatusService implements AgentStatusServiceInterface
             }
 
             $this->stack[] = $entry;
+            $this->telemetry->phaseStarted($phase, $entry['label'], $depth);
             $this->publish();
             $ok = true;
         });
@@ -178,23 +241,28 @@ class AgentStatusService implements AgentStatusServiceInterface
         return $ok;
     }
 
-    private function leave(): void
+    private function leave(?\Throwable $error = null): void
     {
-        $this->safe(function () {
+        $this->safe(function () use ($error) {
             if ($this->presetId === null || !$this->stack) {
                 return;
             }
-            $this->closeTop(microtime(true));
+            $this->closeTop(microtime(true), $error);
             $this->publish();
         });
     }
 
-    private function closeTop(float $now): void
+    private function closeTop(float $now, ?\Throwable $error = null): void
     {
         $entry = array_pop($this->stack);
-        if ($entry && $entry['step'] !== null && isset($this->steps[$entry['step']])) {
-            $this->steps[$entry['step']]['ms'] = (int) round(($now - $entry['started']) * 1000);
+        if (!$entry) {
+            return;
         }
+        $ms = (int) round(($now - $entry['started']) * 1000);
+        if ($entry['step'] !== null && isset($this->steps[$entry['step']])) {
+            $this->steps[$entry['step']]['ms'] = $ms;
+        }
+        $this->telemetry->phaseEnded($ms, $error);
     }
 
     // ── Outside-of-cycle signals ────────────────────────────────────────────
@@ -292,6 +360,7 @@ class AgentStatusService implements AgentStatusServiceInterface
                 'since_ms' => $this->ms($e['started']),
             ], $this->stack),
             'steps'       => $this->steps,
+            'tokens'      => $this->cycleTokens,
             'last'        => $previous['last'] ?? null,
             'updated_at'  => $this->ms(microtime(true)),
         ], self::STORE_TTL);

@@ -49,7 +49,14 @@ trait RetriesTransientErrors
                 $attempt++;
 
                 // Visible in the status bar: "думает · повтор 1/3 · нет сети"
-                $this->annotateStatus('retry:' . $attempt . '/' . $total . ':' . TransientErrorClassifier::reason($e));
+                $reason = TransientErrorClassifier::reason($e);
+                $this->annotateStatus('retry:' . $attempt . '/' . $total . ':' . $reason);
+                $this->agentStatus()?->event('http.retry', [
+                    'attempt'  => $attempt,
+                    'of'       => $total,
+                    'reason'   => $reason,
+                    'provider' => method_exists($this, 'getName') ? $this->getName() : static::class,
+                ]);
 
                 if (property_exists($this, 'logger') && $this->logger) {
                     $this->logger->warning(static::class . ': transient error, retrying', [
@@ -63,6 +70,53 @@ trait RetriesTransientErrors
             },
             throw: false,
         );
+    }
+
+    /**
+     * Report token usage of a successful call (status bar timeline + telemetry).
+     *
+     * Accepts both shapes:
+     *   OpenAI-compatible: prompt_tokens, completion_tokens,
+     *                      completion_tokens_details.reasoning_tokens,
+     *                      prompt_tokens_details.cached_tokens | prompt_cache_hit_tokens (DeepSeek)
+     *   Anthropic:         input_tokens (excludes cache!), output_tokens,
+     *                      cache_read_input_tokens, cache_creation_input_tokens
+     *
+     * Never throws; no-op outside an agent cycle.
+     */
+    protected function reportUsage(?array $usage, ?string $model = null): void
+    {
+        if (!$usage) {
+            return;
+        }
+
+        try {
+            if (isset($usage['prompt_tokens']) || isset($usage['completion_tokens'])) {
+                $tokens = [
+                    'input'      => (int) ($usage['prompt_tokens'] ?? 0),
+                    'output'     => (int) ($usage['completion_tokens'] ?? 0),
+                    'reasoning'  => (int) ($usage['completion_tokens_details']['reasoning_tokens'] ?? 0),
+                    'cache_read' => (int) ($usage['prompt_tokens_details']['cached_tokens']
+                        ?? $usage['prompt_cache_hit_tokens'] ?? 0),
+                ];
+            } else {
+                $cacheRead  = (int) ($usage['cache_read_input_tokens'] ?? 0);
+                $cacheWrite = (int) ($usage['cache_creation_input_tokens'] ?? 0);
+                $tokens = [
+                    // Anthropic's input_tokens excludes cached parts: total input is the sum
+                    'input'      => (int) ($usage['input_tokens'] ?? 0) + $cacheRead + $cacheWrite,
+                    'output'     => (int) ($usage['output_tokens'] ?? 0),
+                    'cache_read' => $cacheRead,
+                ];
+            }
+
+            $provider = method_exists($this, 'getName') ? $this->getName() : 'unknown';
+            $model  ??= property_exists($this, 'model') ? ($this->model ?? null) : null;
+
+            $this->agentStatus()?->usage($provider, $model, $tokens);
+        } catch (\Throwable) {
+            // usage reporting is best-effort
+        }
     }
 
     /**

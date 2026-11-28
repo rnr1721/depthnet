@@ -530,7 +530,12 @@ class GeminiModel implements AIModelEngineInterface
                 throw new AiModelException("Google Gemini API Error ({$response->status()}, {$errorCode}): $errorMessage");
             }
 
-            $result       = $response->json();
+            $result = $response->json();
+
+
+            // Tokens → status bar timeline + telemetry (no-op outside a cycle)
+
+            $this->reportUsage($result['usage'] ?? null);
             $choice       = $result['choices'][0] ?? null;
             $finishReason = $choice['finish_reason'] ?? null;
             $message      = $choice['message'] ?? null;

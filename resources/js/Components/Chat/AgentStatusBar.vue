@@ -42,7 +42,10 @@
     <div v-if="expanded && hasTimeline" :class="['px-3 sm:px-4 pb-2 pt-0.5 max-h-[35vh] overflow-y-auto', mutedClass]">
       <div class="flex items-center justify-between mb-1">
         <span>{{ timelineTitle }}</span>
-        <span v-if="timelineTotal" class="tabular-nums">{{ fmtMs(timelineTotal) }}</span>
+        <span class="tabular-nums flex items-center gap-3">
+          <span v-if="timelineTokens" :title="t('agent_tokens_hint')">{{ timelineTokens }}</span>
+          <span v-if="timelineTotal">{{ fmtMs(timelineTotal) }}</span>
+        </span>
       </div>
       <div v-for="(step, i) in timeline" :key="i" class="flex items-center gap-2 py-0.5"
         :class="step.depth > 1 ? 'pl-5' : ''">
@@ -52,6 +55,8 @@
           {{ phaseInfo(step.phase).text }}<span v-if="step.label" class="opacity-70"> · {{ labelText(step) }}</span>
         </span>
         <span class="ml-auto flex items-center gap-2 flex-shrink-0">
+          <span v-if="step.tokens_in || step.tokens_out" class="tabular-nums opacity-80"
+            :title="t('agent_tokens_hint')">{{ fmtTokens(step.tokens_in, step.tokens_out) }}</span>
           <span v-if="step.depth === 1 && timelineTotal"
             :class="['h-1 rounded-full', isDark ? 'bg-indigo-500/60' : 'bg-indigo-400/70']"
             :style="{ width: barWidth(step) }"></span>
@@ -147,6 +152,12 @@ function fmtMs(ms) {
   return `${m}${t('agent_unit_m')} ${Math.round(s % 60)}${t('agent_unit_s')}`;
 }
 
+/** "11k↑ 790↓" — input / output tokens */
+function fmtTokens(input, output) {
+  const k = (n) => (!n ? '0' : n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
+  return `${k(input)}↑ ${k(output)}↓`;
+}
+
 function since(ms) {
   return ms ? fmtMs(Math.max(0, serverNow.value - ms)) : null;
 }
@@ -213,7 +224,9 @@ const line = computed(() => {
 
 const lastSummary = computed(() => {
   const last = props.status?.last;
-  return last?.total_ms ? `${t('agent_last_cycle')} ${fmtMs(last.total_ms)}` : null;
+  if (!last?.total_ms) return null;
+  const tk = last.tokens && (last.tokens.input || last.tokens.output) ? ` · ${fmtTokens(last.tokens.input, last.tokens.output)}` : '';
+  return `${t('agent_last_cycle')} ${fmtMs(last.total_ms)}${tk}`;
 });
 
 // Show while busy / sleeping / failed, or when there's a last cycle to inspect.
@@ -238,6 +251,12 @@ const timeline = computed(() => {
 });
 
 const hasTimeline = computed(() => timeline.value.length > 0);
+
+const timelineTokens = computed(() => {
+  const s = props.status || {};
+  const tk = (state.value === 'working' || state.value === 'stopping') ? s.tokens : s.last?.tokens;
+  return tk && (tk.input || tk.output) ? fmtTokens(tk.input, tk.output) : null;
+});
 
 const timelineTotal = computed(() => {
   const s = props.status || {};

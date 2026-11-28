@@ -30,6 +30,8 @@
         "laravel/framework": "^12.0",
         "laravel/sanctum": "^4.0",
         "laravel/tinker": "^2.10.1",
+        "open-telemetry/exporter-otlp": "^1.6",
+        "open-telemetry/sdk": "^1.18",
         "phpoffice/phpspreadsheet": "^5.7",
         "smalot/pdfparser": "^2.12",
         "tightenco/ziggy": "^2.5"
@@ -127,7 +129,8 @@
         "sort-packages": true,
         "allow-plugins": {
             "pestphp/pest-plugin": true,
-            "php-http/discovery": true
+            "php-http/discovery": true,
+            "tbachert/spi": true
         }
     },
     "minimum-stability": "stable",

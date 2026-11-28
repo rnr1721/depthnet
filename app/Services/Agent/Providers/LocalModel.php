@@ -488,7 +488,12 @@ class LocalModel implements AIModelEngineInterface
                 throw new AiModelException("{$errorMessage}: {$response->status()} - {$response->body()}");
             }
 
-            $result       = $response->json();
+            $result = $response->json();
+
+
+            // Tokens → status bar timeline + telemetry (no-op outside a cycle)
+
+            $this->reportUsage($result['usage'] ?? null, $this->config['model'] ?? null);
             $choice       = $result['choices'][0] ?? null;
             $finishReason = $choice['finish_reason'] ?? null;
             $message      = $choice['message'] ?? null;

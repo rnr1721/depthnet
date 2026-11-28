@@ -2,6 +2,7 @@
 
 return [
     App\Providers\AppServiceProvider::class,
+    App\Providers\TelemetryServiceProvider::class,
     App\Providers\AiServiceProvider::class,
     App\Providers\BehaviorServiceProvider::class,
     App\Providers\SandboxServiceProvider::class,

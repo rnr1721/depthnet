@@ -414,6 +414,11 @@ class ClaudeModel implements AIModelEngineInterface
 
             $result = $response->json();
 
+
+            // Tokens → status bar timeline + telemetry (no-op outside a cycle)
+
+            $this->reportUsage($result['usage'] ?? null);
+
             $stopReason = $result['stop_reason'] ?? null;
 
             // Tool-use path: find type=tool_use blocks in the content array.

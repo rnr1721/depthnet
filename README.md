@@ -4,11 +4,12 @@
 ![Laravel](https://img.shields.io/badge/Laravel-12.0-FF2D20?style=flat-square&logo=laravel)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Status](https://img.shields.io/badge/Status-Research-blue?style=flat-square)
-![AI Models](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20DeepSeek%20%7C%20NovitaAi%20%7C%20Fireworks%20%7C%20Local-purple?style=flat-square)
+![AI Models](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20DeepSeek%20%7C%20OpenRouter%20%7C%20Qwen%20%7C%20Grok%20%7C%20Gemini%20%7C%20NovitaAi%20%7C%20Fireworks%20%7C%20Local-purple?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20SSE%20HTTP-blue?style=flat-square)
 ![Vision](https://img.shields.io/badge/Vision-Claude%20%7C%20Novita-purple?style=flat-square)
 ![Voice](https://img.shields.io/badge/Voice-Whisper%20%7C%20Piper%20%7C%20Browser-purple?style=flat-square)
 ![Messenger](https://img.shields.io/badge/Messenger-Telegram%20(MTProto)-purple?style=flat-square)
+![Observability](https://img.shields.io/badge/Observability-OpenTelemetry%20(OTLP)-blue?style=flat-square&logo=opentelemetry)
 
 **Autonomous AI Agent Platform with Orchestrated Workflows** | v1.0.0
 
@@ -52,23 +53,20 @@ Choose your preferred installation method:
 
 ⚠️ **For sandbox code execution, use Docker installation method**
 
-- **[Document Manager](docs/plugins/documents.md)** — file storage and semantic search for agents
-
-- **[Code Plugin](docs/plugins/code.md)** — sandbox filesystem navigation and editing
-
 - **[Docker Installation](docs/installation/docker.md)** - Recommended (includes Supervisor)
 - **[Composer Installation](docs/installation/composer.md)** - For Laravel developers
 - **[Manual Installation](docs/installation/manual.md)** - Advanced setup
+- **[Reverse proxy](docs/installation/reverse-proxy.md)** - Instruction for production environments
+- **[Observability (OpenTelemetry)](deploy/observability/README.md)** - Optional traces and metrics of agent cycles, with a ready-made Grafana stack and dashboard
 
-- **[Reference prompts](docs/prompts)** - System message examples
-
-- **[Messenger (Telegram)](docs/capabilities/messenger.md)** - connect a real Telegram account per preset, inbound messages that wake the agent, voice/photo via STT/Vision
-
-- **[Voice interface (STT/TTS)](docs/capabilities/text-to-speech.md)** - speech capabilities, local Whisper + Piper container, wake word, browser setup
-
-- **[Reverse proxy](docs/installation/reverse-proxy.md)** - instruction for production environments
+### Documentation
 
 - **[How agents work](docs/agent-concepts.md)** - Core concepts: presets, thinking cycles, placeholders, plugins, memory, RAG, inner voice, multi-agent workflows
+- **[Reference prompts](docs/prompts)** - System message examples
+- **[Messenger (Telegram)](docs/capabilities/messenger.md)** - Connect a real Telegram account per preset, inbound messages that wake the agent, voice/photo via STT/Vision
+- **[Voice interface (STT/TTS)](docs/capabilities/text-to-speech.md)** - Speech capabilities, local Whisper + Piper container, wake word, browser setup
+- **[Document Manager](docs/plugins/documents.md)** - File storage and semantic search for agents
+- **[Code Plugin](docs/plugins/code.md)** - Sandbox filesystem navigation and editing
 
 ## AI Provider Support
 
@@ -76,11 +74,11 @@ Built-in support for multiple AI engines with easy preset management:
 
 - **Claude** (Sonnet, Opus, Haiku)
 - **DeepSeek** (v3.2+, v4)
-- **OpenAI** (GPT-3.5, GPT-4, GPT-4o)
 - **OpenRouter** (Many different models)
+- **Qwen** (Alibaba Cloud Model Studio / DashScope — native, with region select and thinking on/off)
+- **Grok** (xAI — reasoning models with selectable effort)
 - **Novita Ai** (Cheap fast models)
 - **Fireworks** (Fast inference provider)
-- **Gemini** (from Google) experimental
 - **Local Models** (Ollama, LM Studio, any OpenAI-compatible API)
 - **Mock Engine** (for testing and development)
 
@@ -116,15 +114,17 @@ DepthNet enables autonomous AI agents through:
 - **Multi-Agent Parallel Execution**: Multiple presets can be run in a loop simultaneously, independently of each other
 - **Orchestrated Agent Workflows**: Structured agents with a planner preset and named roles (executor, critic, validator). A deterministic orchestrator manages task lifecycle — pending → in_progress → validating → done — without relying on prompt engineering for routing. Optional per-role validators retry or escalate tasks automatically. See [Orchestrated Mode](#orchestrated-agent-mode) below.
 - **Native Tool Calls**: Presets can operate in `tool_calls` mode where plugin schemas are sent to the provider API and the model invokes plugins through the provider's native mechanism instead of tag syntax. Supports all major providers. See [Command Execution Modes](#command-execution-modes) below.
-**Context Modes**: Per-preset dual context profiles — normal (short context, full RAG; reflection and conversation) and extended (long procedural context, filtered RAG; sustained work with stateful plugins like browser, terminal, sandbox). The agent switches automatically via a hysteresis detector: cycles that invoke stateful plugins build a work-streak that flips the profile after sustained activity and reverts it once work stops. RAG configs are tagged per-mode (normal/extended/both) so heavy associative retrieval can be silenced during task execution. Off by default — set an extended context limit to enable. Current mode visible via [[context_mode]].
+- **Context Modes**: Per-preset dual context profiles — normal (short context, full RAG; reflection and conversation) and extended (long procedural context, filtered RAG; sustained work with stateful plugins like browser, terminal, sandbox). The agent switches automatically via a hysteresis detector: cycles that invoke stateful plugins build a work-streak that flips the profile after sustained activity and reverts it once work stops. RAG configs are tagged per-mode (normal/extended/both) so heavy associative retrieval can be silenced during task execution. Off by default — set an extended context limit to enable. Current mode visible via [[context_mode]].
 - **Episode-Aware Context Window**: History is assembled by meaning, not by count. Messages are grouped into cycles (one input + everything the agent did in response) and episodes (from a real input — user, API, handoff, recap — to the next one, or until the agent speaks). The window never starts mid-cycle; recent episodes go in whole, older ones as a single outline row (time, input → reply, tools used), so the agent always sees the shape of what came before. When the current task outgrows the budget, its opening input stays pinned with a note on how many cycles are skipped, followed by the latest steps. Empty cycles (a continuation answered with nothing) are dropped. `max_context_limit` is the budget; a whole episode may overshoot it by about a quarter rather than be cut.
-**Context compaction & mode-aware prompts.** Agents fold closed conversations into first-person recaps and clear the working window — staying continuous without carrying raw history through every cycle (faster tool work, less prompt
-noise, less forgetting). Folded messages remain in the journal and vector memory, so nothing is lost. Prompts can be tagged to auto-activate per context mode (a lean prompt while working, a reflective one while conversing). See [docs/compression.md](docs/memory/compression.md).
+- **Context Compaction & Mode-Aware Prompts**: Agents fold closed conversations into first-person recaps and clear the working window — staying continuous without carrying raw history through every cycle (faster tool work, less prompt noise, less forgetting). Folded messages remain in the journal and vector memory, so nothing is lost. Prompts can be tagged to auto-activate per context mode (a lean prompt while working, a reflective one while conversing). [→](docs/memory/compression.md)
 - **Lazy Tool Loading (Skills)**: Tools can be attached to skills and hidden from the agent's tool schema until the relevant skill is loaded — cutting cognitive load without ever blocking a capability (hiding ≠ blocking). The agent sees an inventory of its skills with load status via `[[skills]]`, brings a skill into context with an explicit `load` command (by number or name), and its tools appear; a skill's full knowledge is injected into context while loaded. Tool-bearing skills auto-unload after several idle cycles to keep the list lean; the same tool can belong to several skills. Complements the Knowledge plugin: Knowledge is the content channel, the Skill console is the load channel. [→](docs/plugins/skill.md)
 - **Standard Skills (agentskills.io)**: Drop a standard `SKILL.md` skill folder (the open format used by Anthropic's skills and others) into the library `shared/skills/<name>/` and connect it to any preset from the Skills manager. DepthNet also ships its own skills for its tools in `resources/skills/` (MCP, coding, terminal, browser, messenger); a user folder with the same name overrides a bundled one, so customising means copying, not editing the original. A skill can declare the DepthNet tools it carries (`metadata.depthnet-tools`) — they are hidden until it is loaded, and follow the file on refresh until you edit them. The SKILL.md is imported as a regular, read-only skill, cut into items by its sections; its scripts and reference files stay in the library. When the agent loads the skill (or reads its files with `skill read`), the whole folder is delivered into the preset's sandbox at `~/.skills/<name>`, and a header tells the agent where it is, how to install packages in *this* sandbox, and which DepthNet tools stand for the skill's "bash"/file instructions. Skills also split into **experience** (what the agent learned itself — reaches it through RAG) and **classic** (instructions you hand it — brought in deliberately by loading); loaded skills never repeat through RAG. The inventory shows each skill's size and how long a loaded one has sat unused, compaction recaps list what is still loaded, and a cap evicts the least recently used skill. [→](docs/plugins/skill.md)
 - **Goal Focus**: The agent separates *what it wants* from *what it is doing now*. All active goals stay in the system prompt as intentions via `[[active_goals]]`; one goal can be put in focus with an explicit `focus` command, and its whole progress history — why, since when, every note, how long since the last step — is injected into context as working material, the same way loaded skills are. The focused goal is listed first and marked; progress notes and status changes default to it, so recording progress is cheap. It survives context compaction (the watchdog also tells the compressor which goal is in focus), and is released automatically when the goal is done, paused or dropped. No timeout — staleness is shown to the agent, the decision is its own. [→](docs/plugins/goal.md)
 - **Pre-Pass Reasoning**: An optional extra generation over the full assembled context *before* the main response. The agent reasons first on the same ground (history, RAG, inner voice, mood) it will answer from, and sees that reasoning via `[[reasoning]]`. Runs every cycle (always-on per preset) or on demand when the agent itself invokes the Reflect plugin. Output is ephemeral — never written to history or memory. Neutral by design: the preset's pre-pass instruction sets the character, from step-by-step planning for working agents to pre-verbal reflection for subjective ones. [→](docs/plugins/reflect.md)
 - **Preset & Agent Exchange** — portable import/export of complete presets and agents between instances. Secrets are automatically stripped; no lived state (memory, vectors, dialogues) travels. Two-step import with preflight validation ensures integrity. [→](docs/exchange.md)
+- **Live Agent Status**: The chat shows what the agent is doing *right now* — preparing, compacting, assembling context, RAG (query formulation, search; silent / warm / cold assembly), inner voices, cycle impulse, pre-pass reasoning, generation with the model name, each tool call — with elapsed time per phase and a timeline of the current or last cycle. Each model call reports its token usage (`11k↑ 790↓`), per step and per cycle. Queued, stopping, sleeping (with time to the next cycle), retrying and error states are shown explicitly. Admins see the full timeline; regular users see only the agent state.
+- **Resilience to Unstable Networks**: Transient provider failures (connection drops, timeouts, 429, 5xx, 529 overloaded) are retried twice: quickly at the HTTP level inside the engine, and — if the call still fails — the whole cycle is rescheduled with exponential backoff, also for unattended wakes when nobody is watching. Fatal errors (bad key, exhausted quota, invalid request) are not retried. A failed cycle can be retried manually from the chat with one button; a pending automatic retry can be run immediately. All built-in engines share one retry policy (`ai.global.retry`).
+- **Observability (OpenTelemetry)**: Optional, off by default. DepthNet emits standard OTLP — one trace per agent cycle (`invoke_agent` → context → RAG → voices → `chat {model}` → `execute_tool {plugin}`) and metrics for cycle and phase duration, token usage by model / preset / phase, and HTTP retries. Attribute names follow the OpenTelemetry GenAI semantic conventions. Only structure, timing and token counts are exported — never prompts, responses or memory content. Point `OTEL_EXPORTER_OTLP_ENDPOINT` at any OTLP backend, or run the bundled single-container Grafana stack with a ready-made dashboard; raw data for research is a Collector config away. [→](deploy/observability/README.md)
 
 The platform provides an extensible command system where agents use special tags like `[php]code[/php]` to execute real actions, with results automatically integrated into their reasoning context.
 
@@ -182,7 +182,7 @@ Each preset has an `agent_result_mode` setting that controls both how commands a
 | **Mode** (`mode`) | Work with the agent's own active prompt. Three independently-gated capabilities: **switch** between named prompt variants; **self-edit** the active prompt (targeted find/replace or full rewrite); and **versioning** — every content change is snapshotted, so the agent can view history, diff versions, and revert. `show` reveals the RAW prompt (placeholders un-rendered) — the exact source edits operate on. Changes take effect from the next cycle. Rewrite is off by default (a safeguard against wiping the prompt in one shot); optional required-annotation forces a rationale on every edit. | [→](docs/plugins/prompt.md) |
 | **Switch** (`switch`) | Conditional prompt block switching. Activates named text blocks inside a designated placeholder without replacing the full preset prompt. Useful for context-aware behaviour changes within a stable identity. | [→](docs/plugins/switch.md) |
 | **Reflect** (`reflect`) | Extra reasoning pass before responding. Runs one additional generation over the full current context before the main response; output is injected via `[[reasoning]]`. The agent thinks first, then answers. Character set by the preset's pre-pass instruction (analytical, deliberative, pre-verbal). Always-on per preset, or on-demand via this plugin. Ephemeral — never persisted. | [→](docs/plugins/reflect.md) |
-| **Mood** (`mood`) | Emotional state vector with decay physics. Agent maintains a weighted mix of arbitrary emotional states that decay over cycles, reinforforce on attention, and mix simultaneously. State visible via `[[mood]]`. Integrates with Heart if both are active. | [→](docs/plugins/mood.md) |
+| **Mood** (`mood`) | Emotional state vector with decay physics. Agent maintains a weighted mix of arbitrary emotional states that decay over cycles, reinforce on attention, and mix simultaneously. State visible via `[[mood]]`. Integrates with Heart if both are active. | [→](docs/plugins/mood.md) |
 | **Contract** (`contract`) | Metabolism layer — cheap deterministic rules over the agent's own traces (journal, state vector) that raise flags when a threshold is crossed, with no thinking cycle. Four forms (THR_T, THR_C, ACC, DEC), four passive actions (set_flag, create_goal, nudge_state, inject_memo), reversible lifecycle (hypothesis → active → suspended). Contracts are data, authored by the agent at runtime, by config, or by template. Active contracts and raised flags visible via `[[active_contracts]]`. | [→](docs/plugins/contract.md) |
 | **Behavior** (`behavior`) | Adaptive behavior system — a population of competing patterns ("when X, lean toward Y") under selection pressure. Each cycle one pattern leads and all that triggered learn from the outcome via differentiated credit assignment. Triggers are structural (mood/pulse); immune patterns with a forced-activation quota are protected reservations that don't learn. A pattern may carry a **lever** — a small nudge to one mood dimension when it leads — and earns fitness only for the dimension's movement *beyond* its own push (the moment's surplus over the pattern's intention). Reversible lifecycle (hypothesis → active → retired). Active population and fitness visible via `[[behavior_patterns]]`. | [→](docs/plugins/behavior.md) |
 | **Agent Task** (`task`) | Task management for orchestrated workflows. Planner creates and assigns tasks to roles; roles complete or fail them; validators approve or reject. Orchestrator handles routing. Active tasks via `[[agent_tasks]]`. | [→](docs/plugins/task.md) |
@@ -354,7 +354,6 @@ The AI communicates through special command tags that trigger plugin execution. 
 [person list][/person]
 
 # Temporal context
-[rhythm show][/rhythm]
 [rhythm show][/rhythm]
 [rhythm at]yesterday[/rhythm]
 [rhythm diff]yesterday | today[/rhythm]
@@ -574,7 +573,7 @@ Note that skill *loading* (bringing a skill's knowledge and tools into context) 
 Built on modern Laravel principles with dependency injection:
 
 - **AgentInterface**: Core AI reasoning and action execution engine
-- **PluginRegistryInterface**: Extensible command system with 34 built-in plugins
+- **PluginRegistryInterface**: Extensible command system with 37 built-in plugins
 - **EngineRegistryInterface**: Multi-provider AI abstraction (OpenAI, Claude, Local, Mock, Novita etc)
 - **PresetRegistryInterface**: AI configuration management with dynamic settings
 - **AgentJobServiceInterface**: Asynchronous thinking cycles via Laravel Queues
@@ -592,6 +591,10 @@ Built on modern Laravel principles with dependency injection:
 - **TerminalServiceInterface**: Persistent terminal session management with prompt-synced command execution, literal text handling, and special key abstraction
 - **WorkspaceTopologyServiceInterface**: Workspace mapping with pluggable project adapters (Laravel, Next.js, Go, Python, etc.), auto-detection, and persistent workspace root
 - **ProjectAdapterInterface**: Language/framework-specific project detection — root markers, file icons, ignored paths, and fingerprint identification
+- **AgentStatusServiceInterface**: Live cycle status — a phase stack per worker, cached snapshots for the UI, per-step token usage, retry/error state. The single hook point for observability
+- **AgentTelemetryInterface**: Telemetry sink fed by the status service — a no-op by default, OpenTelemetry (OTLP) when the SDK is installed and an endpoint is configured
+- **PresetAccessServiceInterface**: Central rule for which presets a user may read, write to or listen to (admins — any preset, users — the default one)
+- **LogViewerServiceInterface**: Incremental, rotation-aware reading of Laravel logs for the admin log viewer
 
 **Core Interfaces:**
 - **AiAgentResponseInterface**: Unified agent response handling with handoff support
@@ -602,6 +605,7 @@ Built on modern Laravel principles with dependency injection:
 - `AiServiceProvider` - Registers agents, engines, plugins, presets
 - `ChatServiceProvider` - Conversation handling and export functionality
 - `AppServiceProvider` - Authentication, settings, user management
+- `TelemetryServiceProvider` - Agent telemetry: OpenTelemetry when available and configured, otherwise a no-op
 
 Integrations (Telegram, Rhasspy) and capabilities (embedding, vision, speech, messenger) are configured per-preset — each agent can use its own providers, accounts and credentials, stored in isolated directories under /shared/.
 
@@ -757,9 +761,15 @@ Default security settings prioritize safety with safe_mode enabled, network acce
 - **Responsive Design**: Works seamlessly on desktop and mobile
 - **Thinking Visibility**: Toggle between seeing all thoughts vs. responses only
 - **Dark/Light Themes**: Customizable appearance with user preferences
+- **Live Status Bar**: Current phase of the agent's cycle with timing, token usage and a timeline; manual retry of failed cycles
+- **Message Composer**: Markdown toolbar with preview, emoji picker, keyboard shortcuts (Ctrl+B / I / E); messages are sent without a page reload and a per-preset draft survives reloads
+- **Markdown Rendering**: Code blocks with language label and copy button, tables, safe rendering of raw HTML as text
+- **Log Viewer** (admin): Laravel logs in a chat tab — level filter, search, live follow
 - **Voice Interface**: Per-preset speech capabilities — browser Web Speech API (zero config) or a local Whisper + Piper container, mixable in any combination. Hands-free spoken dialogue on desktop (wake word = preset code), push-to-talk on mobile. [→](docs/capabilities/text-to-speech.md)
 
 **External input (Messenger)**: Inbound messenger text is written by people outside the operator's control and is effectively untrusted prompt content. It is stored without a user identity and never executed as commands, but an agent with host-level plugins (Shell, Sandbox, Browser) can still choose to act on what it was asked. For such presets keep inbound in whitelist mode and tell the agent in its prompt that `[Telegram]` messages come from external people, not the operator.
+
+**Web access controls**: Login, registration and password reset are rate-limited; registration can be closed entirely with `REGISTRATION_ENABLED=false` for a private instance. Destructive and configuration chat actions (deleting messages, clearing history, retries, preset settings, export, system prompt) and the log viewer are admin-only. Regular users can read, write to and use voice only with the default preset; attachments from regular users always go to chat, never into document storage.
 
 **Important**: This platform is designed for controlled research environments. Production deployment requires appropriate security hardening based on your specific risk assessment.
 
@@ -883,7 +893,8 @@ The core innovation is the continuous thinking loop powered by Laravel's queue s
 10. **Loop Continuation**: Next thinking cycle scheduled with configurable delay
 
 **Key Technical Components:**
-- **Agent Locking**: Prevents multiple simultaneous per-preset thinking cycles
+- **Agent Locking**: Prevents multiple simultaneous per-preset thinking cycles (lock TTL configurable via `AGENT_CYCLE_LOCK_TTL`)
+- **Automatic Retries**: Transient provider errors are retried at the HTTP level, then by rescheduling the cycle with exponential backoff; stale scheduled retries are cancelled by token
 - **Error Handling**: Malformed commands generate helpful error messages for the AI
 - **Smart Parsing**: Can merge consecutive commands of same type for efficiency
 - **Plugin Health**: Continuous monitoring of plugin availability and performance
@@ -938,7 +949,7 @@ php artisan behavior:decay --preset=4               # Decay a specific preset (d
 - Requires provider support: DeepSeek V3.2+, Claude, OpenAI, Novita, Fireworks, Gemini (via OpenAI-compatible endpoint)
 - For LocalModel: opt-in via `supports_tool_calls: true` in preset config — depends on specific model and server (Ollama supports it from llama3.1+, mistral-nemo, qwen2.5+)
 - Not recommended for subjective/identity agents — tag mode preserves the natural flow of thought within model output; tool_calls creates a more mechanical separation between reasoning and action
-"Voice presets configured as tool_calls receive a synthetic flat context without a tools array — tools cannot execute. The model responds with plain text; a visible system notice is written to the main preset's history. Switch to internal for voice presets."
+- Voice presets configured as `tool_calls` receive a synthetic flat context without a tools array — tools cannot execute. The model responds with plain text; a visible system notice is written to the main preset's history. Switch to `internal` for voice presets.
 
 **System Prompt Critical Factors:**
 - Agent behavior heavily dependent on system prompt quality and precision
@@ -973,7 +984,7 @@ php artisan behavior:decay --preset=4               # Decay a specific preset (d
   - `[[active_switch]]` - Content of the currently active prompt block (Switch plugin). Empty if no block is active.
   - `[[active_switch_code]]` - Code of the currently active prompt block. Useful for agent self-awareness.
   - `[[available_switches]]` - All available switch variants
-  - `[[context_mode]]` — Current cognitive context mode (normal/extended).Lets  the agent know whether it's in reflective or sustained-work mode this cycle.
+  - `[[context_mode]]` — Current cognitive context mode (normal/extended). Lets the agent know whether it's in reflective or sustained-work mode this cycle.
   - `[[reasoning]]` — Output of the pre-pass (extra reasoning pass) run before the response this cycle. Empty when no pass ran. Set by always-on pre-pass or the Reflect plugin; ephemeral, never persisted.
   - `[[active_goals]]` - Active goals with motivation and the latest progress note. The goal in focus is listed first and marked; its full history is injected into context separately as working material. Injected when the Goal plugin is enabled.
   - `[[skills]]` - Inventory of the agent's skills with load status (loaded/not loaded) and, for skills with tools, which tools they carry and how to load them. The bridge that makes lazy tool loading usable.

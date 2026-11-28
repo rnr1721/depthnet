@@ -176,7 +176,11 @@ class NovitaModel implements AIModelEngineInterface
                 'placeholder' => 'You are a useful AI assistant...',
                 'required' => false,
                 'rows' => 6
-            ]
+            ],
+            'extra_body' => $this->extraBodyConfigField(
+                'Qwen3 thinking off {"chat_template_kwargs": {"enable_thinking": false}}; GLM / DeepSeek {"thinking": {"type": "disabled"}}',
+                '{"chat_template_kwargs": {"enable_thinking": false}}'
+            ),
         ];
     }
 
@@ -301,6 +305,10 @@ class NovitaModel implements AIModelEngineInterface
         // Validate server_url
         if (isset($config['server_url']) && !filter_var($config['server_url'], FILTER_VALIDATE_URL)) {
             $errors['server_url'] = 'The server URL must be a valid URL.';
+        }
+
+        if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
+            $errors['extra_body'] = $extraBodyError;
         }
 
         return $errors;
@@ -591,7 +599,7 @@ class NovitaModel implements AIModelEngineInterface
                 $this->http
                     ->withHeaders($headers)
                     ->timeout($timeout)
-            )->post($this->serverUrl, $data);
+            )->post($this->serverUrl, $this->applyExtraBody($data));
 
             if ($response->failed()) {
                 $errorBody    = $response->json();
@@ -601,7 +609,12 @@ class NovitaModel implements AIModelEngineInterface
                 throw new AiModelException("Novita AI API Error ({$response->status()}, {$errorCode}): $errorMessage");
             }
 
-            $result       = $response->json();
+            $result = $response->json();
+
+
+            // Tokens → status bar timeline + telemetry (no-op outside a cycle)
+
+            $this->reportUsage($result['usage'] ?? null);
             $choice       = $result['choices'][0] ?? null;
             $finishReason = $choice['finish_reason'] ?? null;
             $message      = $choice['message'] ?? null;

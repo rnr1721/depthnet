@@ -36,6 +36,19 @@ interface AgentStatusServiceInterface
     /** Set/replace the label of the innermost running phase (e.g. "cache: warm"). */
     public function annotate(string $label): void;
 
+    /** Cycle-level attributes known after start (e.g. preset_name) — for telemetry. */
+    public function describeCycle(array $attributes): void;
+
+    /**
+     * Tokens of one finished model call; attributed to the innermost phase.
+     *
+     * @param array{input?: int, output?: int, reasoning?: int, cache_read?: int} $tokens
+     */
+    public function usage(string $provider, ?string $model, array $tokens): void;
+
+    /** Point-in-time event on the current phase (e.g. http.retry). */
+    public function event(string $name, array $attributes = []): void;
+
     /** A job for this preset was dispatched (or will be right after the current cycle). */
     public function queued(int $presetId): void;
 

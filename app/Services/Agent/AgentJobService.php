@@ -235,6 +235,11 @@ class AgentJobService implements AgentJobServiceInterface
                 return;
             }
 
+            $status?->describeCycle([
+                'preset_name'  => $preset->getName(),
+                'loop_active'  => $this->chatStatusService->getPresetStatus($presetId),
+            ]);
+
             $this->logger->info("AgentJobService: Starting thinking cycle", [
                 'preset_id' => $presetId,
                 'preset'    => $preset->getName(),

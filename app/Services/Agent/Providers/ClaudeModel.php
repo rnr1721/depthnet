@@ -164,7 +164,11 @@ class ClaudeModel implements AIModelEngineInterface
                 'placeholder' => 'You are a useful AI assistant...',
                 'required' => false,
                 'rows' => 6
-            ]
+            ],
+            'extra_body' => $this->extraBodyConfigField(
+                'extended thinking {"thinking": {"type": "enabled", "budget_tokens": 4000}} (temperature must then be removed: {"temperature": null})',
+                '{"thinking": {"type": "enabled", "budget_tokens": 4000}, "temperature": null}'
+            ),
         ];
     }
 
@@ -317,6 +321,10 @@ class ClaudeModel implements AIModelEngineInterface
             }
         }
 
+        if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
+            $errors['extra_body'] = $extraBodyError;
+        }
+
         return $errors;
     }
 
@@ -403,7 +411,7 @@ class ClaudeModel implements AIModelEngineInterface
                 $this->http
                     ->withHeaders($headers)
                     ->timeout($timeout)
-            )->post($this->serverUrl, $data);
+            )->post($this->serverUrl, $this->applyExtraBody($data));
 
             if ($response->failed()) {
                 $errorBody    = $response->json();
@@ -413,6 +421,11 @@ class ClaudeModel implements AIModelEngineInterface
             }
 
             $result = $response->json();
+
+
+            // Tokens → status bar timeline + telemetry (no-op outside a cycle)
+
+            $this->reportUsage($result['usage'] ?? null);
 
             $stopReason = $result['stop_reason'] ?? null;
 

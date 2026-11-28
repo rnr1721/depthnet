@@ -5,55 +5,57 @@
   ]">
     <!-- One-line status + optional action -->
     <div class="flex items-stretch">
-      <button type="button" @click="expanded = !expanded" :class="[
-        'flex-1 min-w-0 flex items-center gap-2 px-3 sm:px-4 py-1.5 text-left transition-colors',
-        isDark ? 'hover:bg-gray-800/60' : 'hover:bg-gray-100'
-      ]">
-        <span class="relative flex h-2 w-2 flex-shrink-0">
-          <span v-if="isActive"
-            :class="['animate-ping absolute inline-flex h-full w-full rounded-full opacity-60', dotColor]"></span>
-          <span :class="['relative inline-flex rounded-full h-2 w-2', dotColor]"></span>
-        </span>
+    <button type="button" @click="expanded = !expanded" :class="[
+      'flex-1 min-w-0 flex items-center gap-2 px-3 sm:px-4 py-1.5 text-left transition-colors',
+      isDark ? 'hover:bg-gray-800/60' : 'hover:bg-gray-100'
+    ]">
+      <span class="relative flex h-2 w-2 flex-shrink-0">
+        <span v-if="isActive" :class="['animate-ping absolute inline-flex h-full w-full rounded-full opacity-60', dotColor]"></span>
+        <span :class="['relative inline-flex rounded-full h-2 w-2', dotColor]"></span>
+      </span>
 
-        <span class="flex-shrink-0">{{ line.icon }}</span>
-        <span :class="['truncate', toneClass]">
-          <span class="font-medium">{{ line.text }}</span>
-          <span v-if="line.detail" class="opacity-70"> · {{ line.detail }}</span>
-        </span>
+      <span class="flex-shrink-0">{{ line.icon }}</span>
+      <span :class="['truncate', toneClass]">
+        <span class="font-medium">{{ line.text }}</span>
+        <span v-if="line.detail" class="opacity-70"> · {{ line.detail }}</span>
+      </span>
 
-        <span v-if="line.time" :class="['ml-auto flex-shrink-0 tabular-nums', mutedClass]">{{ line.time }}</span>
-        <span v-if="hasTimeline" :class="['flex-shrink-0', line.time ? '' : 'ml-auto', mutedClass]">
-          {{ expanded ? '▾' : '▸' }}
-        </span>
-      </button>
+      <span v-if="line.time" :class="['ml-auto flex-shrink-0 tabular-nums', mutedClass]">{{ line.time }}</span>
+      <span v-if="hasTimeline" :class="['flex-shrink-0', line.time ? '' : 'ml-auto', mutedClass]">
+        {{ expanded ? '▾' : '▸' }}
+      </span>
+    </button>
 
-      <!-- Retry: after a failure, or "now" instead of waiting for the backoff -->
-      <button v-if="showRetry" type="button" @click="onRetry" :disabled="retrying" :class="[
-        'flex-shrink-0 px-3 my-1 mr-2 rounded-md text-xs font-medium transition-colors disabled:opacity-50',
-        state === 'error'
-          ? (isDark ? 'bg-red-700 hover:bg-red-600 text-white' : 'bg-red-600 hover:bg-red-700 text-white')
-          : (isDark ? 'bg-gray-700 hover:bg-gray-600 text-gray-200' : 'bg-gray-200 hover:bg-gray-300 text-gray-700')
-      ]">
-        ↻ {{ state === 'error' ? t('agent_retry') : t('agent_retry_now') }}
-      </button>
+    <!-- Retry: after a failure, or "now" instead of waiting for the backoff -->
+    <button v-if="showRetry" type="button" @click="onRetry" :disabled="retrying" :class="[
+      'flex-shrink-0 px-3 my-1 mr-2 rounded-md text-xs font-medium transition-colors disabled:opacity-50',
+      state === 'error'
+        ? (isDark ? 'bg-red-700 hover:bg-red-600 text-white' : 'bg-red-600 hover:bg-red-700 text-white')
+        : (isDark ? 'bg-gray-700 hover:bg-gray-600 text-gray-200' : 'bg-gray-200 hover:bg-gray-300 text-gray-700')
+    ]">
+      ↻ {{ state === 'error' ? t('agent_retry') : t('agent_retry_now') }}
+    </button>
     </div>
 
     <!-- Timeline: running cycle, or the last finished one -->
     <div v-if="expanded && hasTimeline" :class="['px-3 sm:px-4 pb-2 pt-0.5 max-h-[35vh] overflow-y-auto', mutedClass]">
       <div class="flex items-center justify-between mb-1">
         <span>{{ timelineTitle }}</span>
-        <span v-if="timelineTotal" class="tabular-nums">{{ fmtMs(timelineTotal) }}</span>
+        <span class="tabular-nums flex items-center gap-3">
+          <span v-if="timelineTokens" :title="t('agent_tokens_hint')">{{ timelineTokens }}</span>
+          <span v-if="timelineTotal">{{ fmtMs(timelineTotal) }}</span>
+        </span>
       </div>
       <div v-for="(step, i) in timeline" :key="i" class="flex items-center gap-2 py-0.5"
         :class="step.depth > 1 ? 'pl-5' : ''">
         <span class="flex-shrink-0 w-4 text-center">{{ phaseInfo(step.phase).icon }}</span>
-        <span class="truncate min-w-0"
-          :class="step.depth > 1 ? 'opacity-80' : (isDark ? 'text-gray-300' : 'text-gray-700')">
+        <span class="truncate min-w-0" :class="step.depth > 1 ? 'opacity-80' : (isDark ? 'text-gray-300' : 'text-gray-700')">
           {{ phaseInfo(step.phase).text }}<span v-if="step.label" class="opacity-70"> · {{ labelText(step) }}</span>
         </span>
         <span class="ml-auto flex items-center gap-2 flex-shrink-0">
-          <span v-if="step.depth === 1 && timelineTotal"
-            :class="['h-1 rounded-full', isDark ? 'bg-indigo-500/60' : 'bg-indigo-400/70']"
+          <span v-if="step.tokens_in || step.tokens_out" class="tabular-nums opacity-80"
+            :title="t('agent_tokens_hint')">{{ fmtTokens(step.tokens_in, step.tokens_out, step.tokens_reasoning) }}</span>
+          <span v-if="step.depth === 1 && timelineTotal" :class="['h-1 rounded-full', isDark ? 'bg-indigo-500/60' : 'bg-indigo-400/70']"
             :style="{ width: barWidth(step) }"></span>
           <span class="tabular-nums w-12 text-right">{{ step.ms === null ? '…' : fmtMs(step.ms) }}</span>
         </span>
@@ -105,18 +107,18 @@ const state = computed(() => props.status?.state || 'idle');
 const isActive = computed(() => ['working', 'queued', 'stopping'].includes(state.value));
 
 const PHASES = {
-  prepare: { icon: '⚙️', key: 'agent_phase_prepare' },
-  compact: { icon: '🗜️', key: 'agent_phase_compact' },
-  context: { icon: '🧩', key: 'agent_phase_context' },
-  rag: { icon: '📚', key: 'agent_phase_rag' },
-  rag_query: { icon: '🔎', key: 'agent_phase_rag_query' },
+  prepare:    { icon: '⚙️', key: 'agent_phase_prepare' },
+  compact:    { icon: '🗜️', key: 'agent_phase_compact' },
+  context:    { icon: '🧩', key: 'agent_phase_context' },
+  rag:        { icon: '📚', key: 'agent_phase_rag' },
+  rag_query:  { icon: '🔎', key: 'agent_phase_rag_query' },
   rag_search: { icon: '📚', key: 'agent_phase_rag_search' },
-  voice: { icon: '🗣️', key: 'agent_phase_voice' },
-  impulse: { icon: '🔁', key: 'agent_phase_impulse' },
-  reasoning: { icon: '💭', key: 'agent_phase_reasoning' },
-  generate: { icon: '🧠', key: 'agent_phase_generate' },
-  act: { icon: '⚡', key: 'agent_phase_act' },
-  tool: { icon: '🛠️', key: 'agent_phase_tool' },
+  voice:      { icon: '🗣️', key: 'agent_phase_voice' },
+  impulse:    { icon: '🔁', key: 'agent_phase_impulse' },
+  reasoning:  { icon: '💭', key: 'agent_phase_reasoning' },
+  generate:   { icon: '🧠', key: 'agent_phase_generate' },
+  act:        { icon: '⚡', key: 'agent_phase_act' },
+  tool:       { icon: '🛠️', key: 'agent_phase_tool' },
 };
 
 function phaseInfo(phase) {
@@ -145,6 +147,12 @@ function fmtMs(ms) {
   if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)}${t('agent_unit_s')}`;
   const m = Math.floor(s / 60);
   return `${m}${t('agent_unit_m')} ${Math.round(s % 60)}${t('agent_unit_s')}`;
+}
+
+/** "11k↑ 790↓" — input / output tokens; "(💭520)" — reasoning part of output, if any */
+function fmtTokens(input, output, reasoning = 0) {
+  const k = (n) => (!n ? '0' : n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
+  return `${k(input)}↑ ${k(output)}↓` + (reasoning > 0 ? ` (💭${k(reasoning)})` : '');
 }
 
 function since(ms) {
@@ -213,7 +221,9 @@ const line = computed(() => {
 
 const lastSummary = computed(() => {
   const last = props.status?.last;
-  return last?.total_ms ? `${t('agent_last_cycle')} ${fmtMs(last.total_ms)}` : null;
+  if (!last?.total_ms) return null;
+  const tk = last.tokens && (last.tokens.input || last.tokens.output) ? ` · ${fmtTokens(last.tokens.input, last.tokens.output, last.tokens.reasoning)}` : '';
+  return `${t('agent_last_cycle')} ${fmtMs(last.total_ms)}${tk}`;
 });
 
 // Show while busy / sleeping / failed, or when there's a last cycle to inspect.
@@ -238,6 +248,12 @@ const timeline = computed(() => {
 });
 
 const hasTimeline = computed(() => timeline.value.length > 0);
+
+const timelineTokens = computed(() => {
+  const s = props.status || {};
+  const tk = (state.value === 'working' || state.value === 'stopping') ? s.tokens : s.last?.tokens;
+  return tk && (tk.input || tk.output) ? fmtTokens(tk.input, tk.output, tk.reasoning) : null;
+});
 
 const timelineTotal = computed(() => {
   const s = props.status || {};

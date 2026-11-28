@@ -180,6 +180,10 @@ class DeepSeekModel implements AIModelEngineInterface
                 'required'    => false,
                 'rows'        => 6,
             ],
+            'extra_body' => $this->extraBodyConfigField(
+                'disable thinking on hybrid models {"thinking": {"type": "disabled"}}',
+                '{"thinking": {"type": "disabled"}}'
+            ),
         ];
     }
 
@@ -286,6 +290,10 @@ class DeepSeekModel implements AIModelEngineInterface
             }
         }
 
+        if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
+            $errors['extra_body'] = $extraBodyError;
+        }
+
         return $errors;
     }
 
@@ -355,7 +363,7 @@ class DeepSeekModel implements AIModelEngineInterface
                 $this->http
                     ->withHeaders($this->getRequestHeaders())
                     ->timeout((int) config('ai.engines.deepseek.timeout', 120))
-            )->post($this->serverUrl, $data);
+            )->post($this->serverUrl, $this->applyExtraBody($data));
 
             if ($response->failed()) {
                 $errorBody    = $response->json();

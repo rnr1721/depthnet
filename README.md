@@ -4,7 +4,7 @@
 ![Laravel](https://img.shields.io/badge/Laravel-12.0-FF2D20?style=flat-square&logo=laravel)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 ![Status](https://img.shields.io/badge/Status-Research-blue?style=flat-square)
-![AI Models](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20DeepSeek%20%7C%20OpenRouter%20%7C%20Gemini%20%7C%20NovitaAi%20%7C%20Fireworks%20%7C%20Local-purple?style=flat-square)
+![AI Models](https://img.shields.io/badge/AI-OpenAI%20%7C%20Claude%20%7C%20DeepSeek%20%7C%20OpenRouter%20%7C%20Qwen%20%7C%20Grok%20%7C%20Gemini%20%7C%20NovitaAi%20%7C%20Fireworks%20%7C%20Local-purple?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20SSE%20HTTP-blue?style=flat-square)
 ![Vision](https://img.shields.io/badge/Vision-Claude%20%7C%20Novita-purple?style=flat-square)
 ![Voice](https://img.shields.io/badge/Voice-Whisper%20%7C%20Piper%20%7C%20Browser-purple?style=flat-square)
@@ -74,11 +74,11 @@ Built-in support for multiple AI engines with easy preset management:
 
 - **Claude** (Sonnet, Opus, Haiku)
 - **DeepSeek** (v3.2+, v4)
-- **OpenAI** (GPT-3.5, GPT-4, GPT-4o)
 - **OpenRouter** (Many different models)
+- **Qwen** (Alibaba Cloud Model Studio / DashScope — native, with region select and thinking on/off)
+- **Grok** (xAI — reasoning models with selectable effort)
 - **Novita Ai** (Cheap fast models)
 - **Fireworks** (Fast inference provider)
-- **Gemini** (from Google) experimental
 - **Local Models** (Ollama, LM Studio, any OpenAI-compatible API)
 - **Mock Engine** (for testing and development)
 

@@ -176,7 +176,11 @@ class FireworksModel implements AIModelEngineInterface
                 'placeholder' => 'You are a useful AI assistant...',
                 'required' => false,
                 'rows' => 6
-            ]
+            ],
+            'extra_body' => $this->extraBodyConfigField(
+                'Qwen3 thinking off {"chat_template_kwargs": {"enable_thinking": false}}; GLM / DeepSeek {"thinking": {"type": "disabled"}}',
+                '{"chat_template_kwargs": {"enable_thinking": false}}'
+            ),
         ];
     }
 
@@ -310,6 +314,10 @@ class FireworksModel implements AIModelEngineInterface
 
         if (isset($config['server_url']) && !filter_var($config['server_url'], FILTER_VALIDATE_URL)) {
             $errors['server_url'] = 'The server URL must be a valid URL.';
+        }
+
+        if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
+            $errors['extra_body'] = $extraBodyError;
         }
 
         return $errors;
@@ -651,7 +659,7 @@ class FireworksModel implements AIModelEngineInterface
                 $this->http
                     ->withHeaders($headers)
                     ->timeout($timeout)
-            )->post($this->serverUrl, $data);
+            )->post($this->serverUrl, $this->applyExtraBody($data));
 
             if ($response->failed()) {
                 $errorBody    = $response->json();

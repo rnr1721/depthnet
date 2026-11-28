@@ -198,7 +198,6 @@ use App\Services\Agent\Mcp\McpServerRepository;
 use App\Services\Agent\Providers\ClaudeModel;
 use App\Services\Agent\Providers\LocalModel;
 use App\Services\Agent\Providers\MockModel;
-use App\Services\Agent\Providers\OpenAIModel;
 use App\Services\Agent\Memory\TextMemoryExporter;
 use App\Services\Agent\Memory\TextMemoryImporter;
 use App\Services\Agent\Memory\MemoryService;
@@ -262,9 +261,10 @@ use App\Services\Agent\Prompt\ModePromptSwitcher;
 use App\Services\Agent\Prompt\PresetPromptService;
 use App\Services\Agent\Providers\DeepSeekModel;
 use App\Services\Agent\Providers\FireworksModel;
-use App\Services\Agent\Providers\GeminiModel;
 use App\Services\Agent\Providers\NovitaModel;
 use App\Services\Agent\Providers\OpenRouterModel;
+use App\Services\Agent\Providers\QwenModel;
+use App\Services\Agent\Providers\GrokModel;
 use App\Services\Agent\PulseService;
 use App\Services\Agent\Search\SearchDateParser;
 use App\Services\Agent\ShortcodeManagerService;
@@ -915,22 +915,22 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
         switch ($engineName) {
             case 'mock':
                 return new MockModel($httpFactory, $logger, $cache, $config);
-            case 'openai':
-                return new OpenAIModel($httpFactory, $logger, $cache, $config);
             case 'claude':
                 return new ClaudeModel($httpFactory, $logger, $cache, $config);
             case 'local':
                 return new LocalModel($httpFactory, $logger, $cache, $config);
             case 'novita':
                 return new NovitaModel($httpFactory, $logger, $cache, $config);
-            case 'gemini':
-                return new GeminiModel($httpFactory, $logger, $cache, $config);
             case 'fireworks':
                 return new FireworksModel($httpFactory, $logger, $cache, $config);
             case 'deepseek':
                 return new DeepSeekModel($httpFactory, $logger, $cache, $config);
             case 'openrouter':
                 return new OpenRouterModel($httpFactory, $logger, $cache, $config);
+            case 'qwen':
+                return new QwenModel($httpFactory, $logger, $cache, $config);
+            case 'grok':
+                return new GrokModel($httpFactory, $logger, $cache, $config);
             default:
                 $logger->warning("Unknown AI engine: {$engineName}");
                 return null;

@@ -91,7 +91,7 @@ final class TransientErrorClassifier
     /** Out of money / quota: retrying won't help until someone tops up. */
     public static function isQuotaExhausted(string $text): bool
     {
-        return (bool) preg_match('/insufficient[_ ](quota|balance)|billing|credit balance is too low|exceeded your current quota/i', $text);
+        return (bool) preg_match('/insufficient[_ ](quota|balance)|billing|credit balance is too low|exceeded your current quota|arrearage|allocated quota exceeded/i', $text);
     }
 
     private static function isReadTimeout(string $message): bool

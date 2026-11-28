@@ -33,215 +33,6 @@ return [
 
         /*
         |--------------------------------------------------------------------------
-        | OpenAI Configuration
-        |--------------------------------------------------------------------------
-        */
-        'openai' => [
-            'enabled' => env('AI_OPENAI_ENABLED', true),
-            'is_default' => env('AI_OPENAI_DEFAULT', false),
-            'display_name' => 'OpenAI',
-            'description' => 'GPT-4, GPT-3.5 and other OpenAI models',
-
-            // API settings
-            'api_key' => env('OPENAI_API_KEY'),
-            'server_url' => env('OPENAI_API_URL', 'https://api.openai.com/v1/chat/completions'),
-            'models_endpoint' => env('OPENAI_MODELS_URL', 'https://api.openai.com/v1/models'),
-
-            // Request settings
-            'timeout' => env('OPENAI_TIMEOUT', 120),
-            'log_usage' => env('OPENAI_LOG_USAGE', true),
-            'request_headers' => [
-                'Content-Type' => 'application/json',
-            ],
-
-            // Default config values
-            'model' => env('OPENAI_MODEL', 'gpt-4o'),
-            'max_tokens' => (int) env('OPENAI_MAX_TOKENS', 4096),
-            'temperature' => (float) env('OPENAI_TEMPERATURE', 0.8),
-            'top_p' => (float) env('OPENAI_TOP_P', 0.9),
-            'frequency_penalty' => env('OPENAI_FREQUENCY_PENALTY', 0.0),
-            'presence_penalty' => env('OPENAI_PRESENCE_PENALTY', 0.0),
-            'system_prompt' => env('OPENAI_SYSTEM_PROMPT', 'You are a useful AI assistant.'),
-            // Model limits and pricing
-            'models' => [
-                'gpt-4o' => [
-                    'display_name' => 'GPT-4o (newest and fastest)',
-                    'input_limit' => 128000,
-                    'output_limit' => 16384,
-                    'pricing' => ['input' => 0.0025, 'output' => 0.01],
-                    'description' => 'Most advanced multimodal flagship model',
-                ],
-                'gpt-4o-mini' => [
-                    'display_name' => 'GPT-4o Mini (fast and economical)',
-                    'input_limit' => 128000,
-                    'output_limit' => 16384,
-                    'pricing' => ['input' => 0.00015, 'output' => 0.0006],
-                    'description' => 'Affordable and intelligent small model',
-                ],
-                'gpt-4-turbo' => [
-                    'display_name' => 'GPT-4 Turbo (powerful, big context)',
-                    'input_limit' => 128000,
-                    'output_limit' => 4096,
-                    'pricing' => ['input' => 0.01, 'output' => 0.03],
-                    'description' => 'GPT-4 Turbo with 128K context',
-                ],
-                'gpt-4' => [
-                    'display_name' => 'GPT-4 (original powerful model)',
-                    'input_limit' => 8192,
-                    'output_limit' => 4096,
-                    'pricing' => ['input' => 0.03, 'output' => 0.06],
-                    'description' => 'Original GPT-4 model',
-                ],
-                'gpt-3.5-turbo' => [
-                    'display_name' => 'GPT-3.5 Turbo (fast and economical)',
-                    'input_limit' => 16385,
-                    'output_limit' => 4096,
-                    'pricing' => ['input' => 0.0005, 'output' => 0.0015],
-                    'description' => 'Fast, inexpensive model for simple tasks',
-                ],
-                'o1-preview' => [
-                    'display_name' => 'o1 Preview (reasoning, slow)',
-                    'input_limit' => 128000,
-                    'output_limit' => 32768,
-                    'pricing' => ['input' => 0.015, 'output' => 0.06],
-                    'description' => 'Reasoning model designed to solve hard problems',
-                ],
-                'o1-mini' => [
-                    'display_name' => 'o1 Mini (reasoning, faster)',
-                    'input_limit' => 128000,
-                    'output_limit' => 65536,
-                    'pricing' => ['input' => 0.003, 'output' => 0.012],
-                    'description' => 'Faster and cheaper reasoning model',
-                ],
-            ],
-            // Validation ranges
-            'validation' => [
-                'temperature' => ['min' => 0, 'max' => 2],
-                'top_p' => ['min' => 0, 'max' => 1],
-                'max_tokens' => ['min' => 1, 'max' => 128000],
-                'frequency_penalty' => ['min' => -2, 'max' => 2],
-                'presence_penalty' => ['min' => -2, 'max' => 2],
-            ],
-
-            // Output cleaning patterns
-            'cleanup' => [
-                'role_prefixes' => '/^(Assistant|AI|GPT):\s*/i',
-            ],
-
-            // Error messages
-            'error_messages' => [
-                'rate_limit' => 'OpenAI request limit exceeded. Please try again later.',
-                'insufficient_quota' => 'Not enough OpenAI quota. Check your account balance.',
-                'api_error' => 'Error from OpenAI API',
-                'general' => 'Error contacting OpenAI',
-            ],
-
-            // Mode presets for different use cases
-            'mode_presets' => [
-                'creative' => [
-                    'temperature' => 1.0,
-                    'top_p' => 0.95,
-                    'frequency_penalty' => 0.2,
-                    'presence_penalty' => 0.2,
-                    'max_tokens' => 4096
-                ],
-                'focused' => [
-                    'temperature' => 0.2,
-                    'top_p' => 0.8,
-                    'frequency_penalty' => 0.0,
-                    'presence_penalty' => 0.0,
-                    'max_tokens' => 2048
-                ],
-                'balanced' => [
-                    'temperature' => 0.8,
-                    'top_p' => 0.9,
-                    'frequency_penalty' => 0.0,
-                    'presence_penalty' => 0.0,
-                    'max_tokens' => 4096
-                ],
-                'reasoning' => [
-                    'temperature' => 1.0,
-                    'max_tokens' => 8192,
-                    'frequency_penalty' => 0.0,
-                    'presence_penalty' => 0.0,
-                ],
-            ],
-            // Recommended presets for quick setup
-            'recommended_presets' => [
-                [
-                    'name' => 'GPT-4o - Creative',
-                    'description' => 'Creative Writing and Brainstorming with GPT-4o',
-                    'config' => [
-                        'model' => 'gpt-4o',
-                        'temperature' => 1.0,
-                        'top_p' => 0.95,
-                        'frequency_penalty' => 0.2,
-                        'presence_penalty' => 0.2,
-                        'max_tokens' => 4096,
-                    ]
-                ],
-                [
-                    'name' => 'GPT-4o - Accurate',
-                    'description' => 'Accurate and factual answers with GPT-4o',
-                    'config' => [
-                        'model' => 'gpt-4o',
-                        'temperature' => 0.2,
-                        'top_p' => 0.8,
-                        'frequency_penalty' => 0.0,
-                        'presence_penalty' => 0.0,
-                        'max_tokens' => 2048,
-                    ]
-                ],
-                [
-                    'name' => 'GPT-4o Mini - Fast',
-                    'description' => 'Fast and Cost-Effective Answers with GPT-4o Mini',
-                    'config' => [
-                        'model' => 'gpt-4o-mini',
-                        'temperature' => 0.7,
-                        'top_p' => 0.9,
-                        'frequency_penalty' => 0.0,
-                        'presence_penalty' => 0.0,
-                        'max_tokens' => 2048,
-                    ]
-                ],
-                [
-                    'name' => 'o1 - Reasoning',
-                    'description' => 'Advanced reasoning with o1-preview (slower but smarter)',
-                    'config' => [
-                        'model' => 'o1-preview',
-                        'temperature' => 1.0,
-                        'max_tokens' => 8192,
-                    ]
-                ],
-                [
-                    'name' => 'GPT-4 Turbo - Balanced',
-                    'description' => 'Universal settings with GPT-4 Turbo',
-                    'config' => [
-                        'model' => 'gpt-4-turbo',
-                        'temperature' => 0.8,
-                        'top_p' => 0.9,
-                        'frequency_penalty' => 0.0,
-                        'presence_penalty' => 0.0,
-                        'max_tokens' => 4096,
-                    ]
-                ],
-                [
-                    'name' => 'GPT-3.5 Turbo - Economical',
-                    'description' => 'Fast and Cheap Answers with GPT-3.5 Turbo',
-                    'config' => [
-                        'model' => 'gpt-3.5-turbo',
-                        'temperature' => 0.7,
-                        'top_p' => 0.9,
-                        'frequency_penalty' => 0.0,
-                        'presence_penalty' => 0.0,
-                        'max_tokens' => 2048,
-                    ]
-                ]
-            ],
-        ],
-
-        /*
-        |--------------------------------------------------------------------------
         | Claude Configuration
         |--------------------------------------------------------------------------
         */
@@ -817,243 +608,6 @@ return [
             ],
         ],
 
-        /*
-        |--------------------------------------------------------------------------
-        | Gemini provider
-        |--------------------------------------------------------------------------
-        */
-        'gemini' => [
-            'enabled' => env('AI_GEMINI_ENABLED', false),
-            'is_default' => env('AI_GEMINI_DEFAULT', false),
-            'display_name' => 'Google Gemini',
-            'description' => 'Google Gemini is a multimodal AI model that can understand and generate text, images, audio, and video. Features advanced reasoning, large context windows (up to 2M tokens), and multimodal capabilities. Access through Google AI Studio.',
-
-            // Default model settings
-            'model' => env('GEMINI_MODEL', 'gemini-2.0-flash'),
-            'api_key' => env('GEMINI_API_KEY', ''),
-            'server_url' => env('GEMINI_SERVER_URL', 'https://generativelanguage.googleapis.com/v1beta/chat/completions'),
-            'models_endpoint' => env('GEMINI_MODELS_ENDPOINT', 'https://generativelanguage.googleapis.com/v1beta/models'),
-
-            // Generation parameters
-            'temperature' => (float) env('GEMINI_TEMPERATURE', 0.8),
-            'max_tokens' => (int) env('GEMINI_MAX_TOKENS', 2048),
-            'top_p' => (float) env('GEMINI_TOP_P', 0.9),
-            'top_k' => (int) env('GEMINI_TOP_K', 40),
-
-            // System settings
-            'timeout' => (int) env('GEMINI_TIMEOUT', 120),
-            'system_prompt' => env('GEMINI_SYSTEM_PROMPT', 'You are a useful AI assistant.'),
-            'log_usage' => env('GEMINI_LOG_USAGE', true),
-
-            // Request headers
-            'request_headers' => [
-                'Content-Type' => 'application/json',
-                'User-Agent' => 'Laravel-AI-Agent/1.0',
-            ],
-
-            // Validation rules for configuration fields
-            'validation' => [
-                'temperature' => [
-                    'min' => 0,
-                    'max' => 2,
-                ],
-                'top_p' => [
-                    'min' => 0,
-                    'max' => 1,
-                ],
-                'top_k' => [
-                    'min' => 1,
-                    'max' => 200,
-                ],
-                'max_tokens' => [
-                    'min' => 1,
-                    'max' => 8192,
-                ],
-            ],
-
-            // Available models (fallback when API is unavailable)
-            'models' => [
-                'gemini-2.0-flash' => [
-                    'display_name' => 'Gemini 2.0 Flash',
-                    'description' => 'Latest multimodal model with fast performance and advanced capabilities',
-                    'input_token_limit' => 1000000,
-                    'output_token_limit' => 8192,
-                    'category' => 'general',
-                    'features' => ['text', 'image', 'audio', 'video', 'multimodal']
-                ],
-                'gemini-1.5-pro' => [
-                    'display_name' => 'Gemini 1.5 Pro',
-                    'description' => 'Most capable model for complex reasoning tasks with 2M token context',
-                    'input_token_limit' => 2000000,
-                    'output_token_limit' => 8192,
-                    'category' => 'reasoning',
-                    'features' => ['text', 'image', 'audio', 'video', 'multimodal', 'long_context']
-                ],
-                'gemini-1.5-flash' => [
-                    'display_name' => 'Gemini 1.5 Flash',
-                    'description' => 'Fast and efficient model for everyday tasks with 1M token context',
-                    'input_token_limit' => 1000000,
-                    'output_token_limit' => 8192,
-                    'category' => 'general',
-                    'features' => ['text', 'image', 'audio', 'video', 'multimodal']
-                ],
-                'gemini-1.5-flash-8b' => [
-                    'display_name' => 'Gemini 1.5 Flash 8B',
-                    'description' => 'Compact model optimized for speed and cost efficiency',
-                    'input_token_limit' => 1000000,
-                    'output_token_limit' => 8192,
-                    'category' => 'fast',
-                    'features' => ['text', 'image', 'multimodal']
-                ],
-                'gemini-2.5-flash' => [
-                    'display_name' => 'Gemini 2.5 Flash',
-                    'description' => 'Enhanced version with improved reasoning and code generation',
-                    'input_token_limit' => 1000000,
-                    'output_token_limit' => 8192,
-                    'category' => 'general',
-                    'features' => ['text', 'image', 'audio', 'video', 'multimodal', 'thinking']
-                ],
-                'gemini-2.5-pro' => [
-                    'display_name' => 'Gemini 2.5 Pro',
-                    'description' => 'Most advanced model with enhanced reasoning capabilities',
-                    'input_token_limit' => 2000000,
-                    'output_token_limit' => 8192,
-                    'category' => 'reasoning',
-                    'features' => ['text', 'image', 'audio', 'video', 'multimodal', 'thinking', 'long_context']
-                ]
-            ],
-
-            // Recommended presets for different use cases
-            'recommended_presets' => [
-                [
-                    'name' => 'Gemini 2.0 Flash - Balanced',
-                    'description' => 'Latest Gemini 2.0 Flash with balanced settings for general use',
-                    'config' => [
-                        'model' => 'gemini-2.0-flash',
-                        'temperature' => 0.8,
-                        'top_p' => 0.9,
-                        'top_k' => 40,
-                        'max_tokens' => 2048,
-                    ]
-                ],
-                [
-                    'name' => 'Gemini 1.5 Pro - Advanced Reasoning',
-                    'description' => 'Gemini 1.5 Pro optimized for complex reasoning and analysis',
-                    'config' => [
-                        'model' => 'gemini-1.5-pro',
-                        'temperature' => 0.7,
-                        'top_p' => 0.95,
-                        'top_k' => 64,
-                        'max_tokens' => 4096,
-                    ]
-                ],
-                [
-                    'name' => 'Gemini 1.5 Flash - Fast & Efficient',
-                    'description' => 'Gemini 1.5 Flash optimized for speed and efficiency',
-                    'config' => [
-                        'model' => 'gemini-1.5-flash',
-                        'temperature' => 0.6,
-                        'top_p' => 0.9,
-                        'top_k' => 40,
-                        'max_tokens' => 1536,
-                    ]
-                ],
-                [
-                    'name' => 'Gemini 2.0 Flash - Creative',
-                    'description' => 'Creative writing and brainstorming with Gemini 2.0 Flash',
-                    'config' => [
-                        'model' => 'gemini-2.0-flash',
-                        'temperature' => 1.2,
-                        'top_p' => 0.95,
-                        'top_k' => 64,
-                        'max_tokens' => 3072,
-                    ]
-                ],
-                [
-                    'name' => 'Gemini 1.5 Flash 8B - Ultra Fast',
-                    'description' => 'Compact model for quick responses and cost optimization',
-                    'config' => [
-                        'model' => 'gemini-1.5-flash-8b',
-                        'temperature' => 0.7,
-                        'top_p' => 0.9,
-                        'top_k' => 32,
-                        'max_tokens' => 1024,
-                    ]
-                ]
-            ],
-
-            // Mode presets for different creative/focused modes
-            'mode_presets' => [
-                'creative' => [
-                    'temperature' => 1.2,
-                    'top_p' => 0.95,
-                    'top_k' => 64,
-                    'max_tokens' => 4096
-                ],
-                'focused' => [
-                    'temperature' => 0.3,
-                    'top_p' => 0.8,
-                    'top_k' => 20,
-                    'max_tokens' => 2048
-                ],
-                'balanced' => [
-                    'temperature' => 0.8,
-                    'top_p' => 0.9,
-                    'top_k' => 40,
-                    'max_tokens' => 2048
-                ],
-                'reasoning' => [
-                    'temperature' => 0.5,
-                    'top_p' => 0.9,
-                    'top_k' => 40,
-                    'max_tokens' => 4096
-                ],
-                'multimodal' => [
-                    'temperature' => 0.8,
-                    'top_p' => 0.9,
-                    'top_k' => 40,
-                    'max_tokens' => 3072
-                ]
-            ],
-
-            // Cleanup patterns for response processing
-            'cleanup' => [
-                'role_prefixes' => '/^(Assistant|AI|Gemini|Google):\s*/i',
-            ],
-
-            // Error messages for different scenarios
-            'error_messages' => [
-                'quota_exceeded' => 'Gemini API quota exceeded. Check your usage at Google AI Studio.',
-                'permission_denied' => 'Permission denied. Check your API key permissions and billing status.',
-                'invalid_argument' => 'Invalid request format or parameters. Please check your input.',
-                'model_not_found' => 'Selected Gemini model is not available. Please choose a different model.',
-                'api_error' => 'Error from Google Gemini API. Please try again.',
-                'general' => 'Error contacting Google Gemini. Please check your connection and API key.',
-                'invalid_key' => 'Invalid API key format. Google AI API keys should start with "AIza".',
-                'rate_limit' => 'Too many requests. Please wait and try again.',
-                'context_too_long' => 'Input context is too long for the selected model.',
-                'safety_filter' => 'Response blocked by safety filters. Please modify your prompt.'
-            ],
-
-            // Safety settings (Gemini-specific)
-            'safety_settings' => [
-                'enabled' => env('GEMINI_SAFETY_ENABLED', true),
-                'harassment' => env('GEMINI_SAFETY_HARASSMENT', 'BLOCK_MEDIUM_AND_ABOVE'),
-                'hate_speech' => env('GEMINI_SAFETY_HATE_SPEECH', 'BLOCK_MEDIUM_AND_ABOVE'),
-                'sexually_explicit' => env('GEMINI_SAFETY_SEXUALLY_EXPLICIT', 'BLOCK_MEDIUM_AND_ABOVE'),
-                'dangerous_content' => env('GEMINI_SAFETY_DANGEROUS_CONTENT', 'BLOCK_MEDIUM_AND_ABOVE'),
-            ],
-
-            // Feature flags
-            'features' => [
-                'multimodal' => env('GEMINI_MULTIMODAL_ENABLED', true),
-                'thinking_mode' => env('GEMINI_THINKING_ENABLED', false),
-                'context_caching' => env('GEMINI_CONTEXT_CACHING', false),
-                'function_calling' => env('GEMINI_FUNCTION_CALLING', true),
-                'grounding' => env('GEMINI_GROUNDING_ENABLED', false),
-            ],
-        ],
-
         'fireworks' => [
             'display_name' => 'Fireworks AI',
             'description' => 'Fireworks AI provides fast inference for open-source models including LLaMA, Mistral, Code Llama, and others. Optimized for production with high-speed inference and competitive pricing.',
@@ -1502,6 +1056,57 @@ return [
                 'max_tokens'  => ['min' => 1, 'max' => 128000],
             ],
         ],
+
+        'qwen' => [
+            'enabled'      => env('AI_QWEN_ENABLED', true),
+            'is_default'   => env('AI_QWEN_DEFAULT', false),
+            'display_name' => 'Qwen (Alibaba Cloud)',
+
+            'api_key'  => env('QWEN_API_KEY', ''),
+            // intl (Singapore) | us (Virginia) | cn (Beijing) | hk (Hong Kong) — must match the key
+            'region'   => env('QWEN_REGION', 'intl'),
+            // Optional override, e.g. a workspace endpoint
+            'base_url' => env('QWEN_BASE_URL', ''),
+
+            'model'      => env('QWEN_MODEL', 'qwen-plus'),
+            'max_tokens' => (int) env('QWEN_MAX_TOKENS', 8192),
+            'thinking'   => env('QWEN_THINKING', ''),   // '' = auto | on | off
+            'timeout'    => (int) env('QWEN_TIMEOUT', 180),
+            'log_usage'  => env('QWEN_LOG_USAGE', true),
+            'models_cache_lifetime' => 3600,
+
+            'validation' => [
+                'temperature'      => ['min' => 0,  'max' => 2],
+                'top_p'            => ['min' => 0,  'max' => 1],
+                'presence_penalty' => ['min' => -2, 'max' => 2],
+                'max_tokens'       => ['min' => 1,  'max' => 65536],
+                'thinking_budget'  => ['min' => 1,  'max' => 81920],
+            ],
+        ],
+
+        'grok' => [
+            'enabled'      => env('AI_GROK_ENABLED', true),
+            'is_default'   => env('AI_GROK_DEFAULT', false),
+            'display_name' => 'Grok (xAI)',
+
+            'api_key'  => env('GROK_API_KEY', ''),
+            'region'   => env('GROK_REGION', 'global'),   // global | us
+            'base_url' => env('GROK_BASE_URL', ''),       // optional override
+
+            'model'            => env('GROK_MODEL', 'grok-4.7'),
+            'max_tokens'       => (int) env('GROK_MAX_TOKENS', 16384),
+            'reasoning_effort' => env('GROK_REASONING_EFFORT', ''),   // '' | low | medium | high | xhigh
+            'timeout'          => (int) env('GROK_TIMEOUT', 300),     // reasoning models can be slow
+            'log_usage'        => env('GROK_LOG_USAGE', true),
+            'models_cache_lifetime' => 3600,
+
+            'validation' => [
+                'temperature' => ['min' => 0, 'max' => 2],
+                'top_p'       => ['min' => 0, 'max' => 1],
+                'max_tokens'  => ['min' => 1, 'max' => 131072],
+            ],
+        ],
+
 
         /*
         |--------------------------------------------------------------------------

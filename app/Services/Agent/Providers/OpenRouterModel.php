@@ -200,6 +200,10 @@ class OpenRouterModel implements AIModelEngineInterface
                 'required'    => false,
                 'rows'        => 6,
             ],
+            'extra_body' => $this->extraBodyConfigField(
+                'reasoning off {"reasoning": {"enabled": false}}; pin upstream provider {"provider": {"order": ["deepseek"], "allow_fallbacks": false}}',
+                '{"reasoning": {"enabled": false}}'
+            ),
         ];
     }
 
@@ -282,6 +286,10 @@ class OpenRouterModel implements AIModelEngineInterface
             $errors['reasoning_effort'] = 'Reasoning must be off, low, medium or high';
         }
 
+        if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
+            $errors['extra_body'] = $extraBodyError;
+        }
+
         return $errors;
     }
 
@@ -343,7 +351,7 @@ class OpenRouterModel implements AIModelEngineInterface
                 $this->http
                     ->withHeaders($this->getRequestHeaders())
                     ->timeout((int) config('ai.engines.openrouter.timeout', 180))
-            )->post($this->serverUrl, $data);
+            )->post($this->serverUrl, $this->applyExtraBody($data));
 
             if ($response->failed()) {
                 $errorBody    = $response->json();
@@ -371,6 +379,9 @@ class OpenRouterModel implements AIModelEngineInterface
             $message      = $choice['message'] ?? null;
 
             $this->logUsage($result);
+
+            // Tokens → status bar timeline + telemetry (no-op outside a cycle)
+            $this->reportUsage($result['usage'] ?? null);
 
             $reasoningText    = $message['reasoning'] ?? null;
             $reasoningDetails = $message['reasoning_details'] ?? null;

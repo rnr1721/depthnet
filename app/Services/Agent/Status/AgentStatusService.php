@@ -45,7 +45,7 @@ class AgentStatusService implements AgentStatusServiceInterface
     private bool $pendingNext = false;
 
     /** Token totals of the running cycle (for the status bar and the "last" summary). */
-    private array $cycleTokens = ['input' => 0, 'output' => 0];
+    private array $cycleTokens = ['input' => 0, 'output' => 0, 'reasoning' => 0];
 
     private AgentTelemetryInterface $telemetry;
 
@@ -68,7 +68,7 @@ class AgentStatusService implements AgentStatusServiceInterface
             $this->steps        = [];
             $this->cycleStarted = microtime(true);
             $this->pendingNext  = false;
-            $this->cycleTokens  = ['input' => 0, 'output' => 0];
+            $this->cycleTokens  = ['input' => 0, 'output' => 0, 'reasoning' => 0];
             $this->telemetry->cycleStarted($presetId);
             $this->publish();
         });
@@ -169,9 +169,12 @@ class AgentStatusService implements AgentStatusServiceInterface
             }
             $in  = (int) ($tokens['input'] ?? 0);
             $out = (int) ($tokens['output'] ?? 0);
+            // Part of output: shows whether a "thinking off" flag actually worked
+            $rsn = (int) ($tokens['reasoning'] ?? 0);
 
-            $this->cycleTokens['input']  += $in;
-            $this->cycleTokens['output'] += $out;
+            $this->cycleTokens['input']     += $in;
+            $this->cycleTokens['output']    += $out;
+            $this->cycleTokens['reasoning'] += $rsn;
 
             // Attribute to the nearest phase that is shown in the timeline
             for ($i = count($this->stack) - 1; $i >= 0; $i--) {
@@ -179,6 +182,9 @@ class AgentStatusService implements AgentStatusServiceInterface
                 if ($step !== null && isset($this->steps[$step])) {
                     $this->steps[$step]['tokens_in']  = ($this->steps[$step]['tokens_in'] ?? 0) + $in;
                     $this->steps[$step]['tokens_out'] = ($this->steps[$step]['tokens_out'] ?? 0) + $out;
+                    if ($rsn > 0) {
+                        $this->steps[$step]['tokens_reasoning'] = ($this->steps[$step]['tokens_reasoning'] ?? 0) + $rsn;
+                    }
                     break;
                 }
             }
@@ -333,7 +339,7 @@ class AgentStatusService implements AgentStatusServiceInterface
                 'queued_at'   => $snapshot['queued_at'] ?? null,
                 'next_at'     => $snapshot['next_at'] ?? null,
                 'attempt'     => $snapshot['attempt'] ?? null,
-                'max_attempts'=> $snapshot['max_attempts'] ?? null,
+                'max_attempts' => $snapshot['max_attempts'] ?? null,
                 'now'         => $now,
             ], fn ($v) => $v !== null);
         }

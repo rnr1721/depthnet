@@ -215,7 +215,11 @@ class LocalModel implements AIModelEngineInterface
                 'placeholder' => 'You are a useful AI assistant...',
                 'required' => false,
                 'rows' => 6
-            ]
+            ],
+            'extra_body' => $this->extraBodyConfigField(
+                'vLLM / SGLang / llama.cpp, Qwen3 thinking off {"chat_template_kwargs": {"enable_thinking": false}}; extra sampling {"top_k": 20, "min_p": 0}',
+                '{"chat_template_kwargs": {"enable_thinking": false}}'
+            ),
         ];
     }
 
@@ -352,6 +356,10 @@ class LocalModel implements AIModelEngineInterface
             }
         }
 
+        if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
+            $errors['extra_body'] = $extraBodyError;
+        }
+
         return $errors;
     }
 
@@ -454,6 +462,7 @@ class LocalModel implements AIModelEngineInterface
             $nonApiParams = [
                 'model_family', 'server_type', 'cleanup_enabled',
                 'system_prompt', 'server_url', 'api_key', 'supports_tool_calls',
+                'extra_body',
             ];
             foreach ($nonApiParams as $param) {
                 unset($data[$param]);
@@ -481,7 +490,7 @@ class LocalModel implements AIModelEngineInterface
 
             // Local server restarting / not up yet → "Connection refused" → retried.
             // A slow model hitting the read timeout is NOT retried (see classifier).
-            $response = $this->withTransientRetry($httpRequest)->post($this->serverUrl . $endpoint, $data);
+            $response = $this->withTransientRetry($httpRequest)->post($this->serverUrl . $endpoint, $this->applyExtraBody($data));
 
             if ($response->failed()) {
                 $errorMessage = config('ai.global.error_messages.connection_failed', 'HTTP Error');

@@ -57,9 +57,11 @@ RUN curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /
     && apt-get install -y docker-ce-cli \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python3 and Telethon
-RUN apt-get update && apt-get install -y python3 python3-pip python3-setuptools \
-    && pip3 install telethon --break-system-packages \
+# Install Python3, Telethon, music-bridge (+ ffmpeg for mp3/ogg/flac decoding)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-pip python3-setuptools ffmpeg \
+    && pip3 install --break-system-packages telethon \
+        "git+https://github.com/rnr1721/music-bridge.git@v1.0.0" \
     && rm -rf /var/lib/apt/lists/*
 
 # Install tgcli

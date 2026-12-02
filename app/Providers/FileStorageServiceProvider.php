@@ -12,6 +12,7 @@ use App\Services\Agent\FileStorage\FileQueryService;
 use App\Services\Agent\FileStorage\FileService;
 use App\Services\Agent\FileStorage\FileStorageFactory;
 use App\Services\Agent\FileStorage\LaravelFileStorageService;
+use App\Services\Agent\FileStorage\Processors\AudioFileProcessor;
 use App\Services\Agent\FileStorage\Processors\FallbackFileProcessor;
 use App\Services\Agent\FileStorage\Processors\ImageFileProcessor;
 use App\Services\Agent\FileStorage\Processors\PdfFileProcessor;
@@ -62,6 +63,7 @@ class FileStorageServiceProvider extends ServiceProvider
             $registry->register(new SpreadsheetFileProcessor($logger));
             $registry->register($app->make(ImageFileProcessor::class));
             $registry->register(new FallbackFileProcessor($logger));
+            $registry->register($app->make(AudioFileProcessor::class));
 
             return $registry;
         });

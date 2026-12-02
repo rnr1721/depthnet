@@ -20,6 +20,7 @@ use App\Contracts\Agent\Capabilities\TtsServiceInterface;
 use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupFactoryInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupServiceInterface;
+use App\Contracts\Agent\Code\CodeServiceInterface;
 use App\Contracts\Agent\Code\LspServiceInterface;
 use App\Contracts\Agent\Code\ProjectAdapterRegistryInterface;
 use App\Contracts\Agent\Code\WorkspaceTopologyServiceInterface;
@@ -140,6 +141,7 @@ use App\Services\Agent\Code\Adapters\Php\GenericPhpAdapter;
 use App\Services\Agent\Code\Adapters\Php\LaravelAdapter;
 use App\Services\Agent\Code\Adapters\Php\SymfonyAdapter;
 use App\Services\Agent\Code\Adapters\Python\PythonAdapter;
+use App\Services\Agent\Code\CodeService;
 use App\Services\Agent\Code\LspService;
 use App\Services\Agent\Code\ProjectAdapterRegistry;
 use App\Services\Agent\Code\WorkspaceTopologyService;
@@ -299,9 +301,9 @@ class AiServiceProvider extends ServiceProvider
 
         $this->app->bind(PresetAccessServiceInterface::class, PresetAccessService::class);
 
-// Agent status: SINGLETON — keeps the phase stack of the cycle
-// running in this worker process (see AgentStatusService).
-$this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::class);
+        // Agent status: SINGLETON — keeps the phase stack of the cycle
+        // running in this worker process (see AgentStatusService).
+        $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::class);
 
         $this->app->singleton(PulseServiceInterface::class, PulseService::class);
 
@@ -646,6 +648,8 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
                 $app->make(LoggerInterface::class),
             );
         });
+
+        $this->app->bind(CodeServiceInterface::class, CodeService::class);
 
         $this->app->singleton(LspServiceInterface::class, LspService::class);
 

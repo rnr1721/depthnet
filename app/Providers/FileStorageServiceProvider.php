@@ -62,8 +62,8 @@ class FileStorageServiceProvider extends ServiceProvider
             $registry->register(new PdfFileProcessor($logger));
             $registry->register(new SpreadsheetFileProcessor($logger));
             $registry->register($app->make(ImageFileProcessor::class));
-            $registry->register(new FallbackFileProcessor($logger));
             $registry->register($app->make(AudioFileProcessor::class));
+            $registry->register(new FallbackFileProcessor($logger));
 
             return $registry;
         });

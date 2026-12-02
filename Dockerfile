@@ -61,7 +61,7 @@ RUN curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-pip python3-setuptools ffmpeg \
     && pip3 install --break-system-packages telethon \
-        "git+https://github.com/rnr1721/music-bridge.git@1.0.0" \
+        "git+https://github.com/rnr1721/music-bridge.git@1.0.1" \
     && rm -rf /var/lib/apt/lists/*
 
 # Install tgcli

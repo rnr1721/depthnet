@@ -80,29 +80,35 @@ The agent can use `[mcp list]` to orient itself at the start of a task, then cal
 ## Image results (vision)
 
 Some MCP tools return images rather than text — a phone camera tool, a screenshot
-service, a chart generator. When a tool returns an image block, DepthNet resolves
-it to a text description through the preset's **[vision capability](../capabilities/vision.md)**,
-so the agent perceives the image as text rather than receiving raw data it cannot read.
+service, a chart generator. What the agent gets depends on the preset's
+**[vision capability](../capabilities/vision.md)**:
 
-How the description is delivered depends on the **"Route recognized media to input
-pool"** (`send_to_pool`) setting on the vision capability:
+- **Native driver** — the agent *sees* the image itself. The tool result carries a
+  short notice, e.g. `[📷 image from take_photo — attached to your next input as
+  "phone-take_photo"]`, and the image is sent to the model with its next input (the
+  same place it reads the tool results), in both tag and `tool_calls` mode. It stays
+  visible for the capability's *Images stay visible for* turns, then remains as a
+  text trace. Several images from several calls in one cycle are all kept.
+- **Described driver (Claude, Novita)** — the image is turned into a text
+  description, which appears inline in the tool result, e.g. `[image: image/jpeg]`
+  followed by what the vision model saw.
 
-- **Off (default)** — the description appears inline in the tool result, e.g.
-  `[image: image/jpeg]` followed by what the model saw.
-- **On, with the preset in pool input mode** — the description is pushed into the
-  input pool under the source name `mcp_<server_key>`. If that source is configured
-  as a **known source**, it flows into the system prompt via `[[known_sources]]` —
-  the agent perceives the image as part of its own sensory state (e.g. "what the
-  camera sees") rather than as a tool result.
+The **"Route recognized media to input pool"** (`send_to_pool`) setting on the
+vision capability takes precedence over Native: the input pool holds text, so with
+`send_to_pool` on and the preset in pool input mode the image is described and the
+description is pushed into the pool under the source name `mcp_<server_key>` (or the
+plugin's *Pool Source Name*). If that source is configured as a **known source**, it
+flows into the system prompt via `[[known_sources]]` — the agent perceives the image
+as part of its own sensory state (e.g. "what the camera sees") rather than as a tool
+result.
 
-This requires the vision capability to be configured and active for the preset. If
-it isn't, the agent receives a short note that an image arrived but could not be
-described, instead of silently losing it.
+If vision isn't configured, the agent receives a short note that an image arrived
+but could not be described, instead of silently losing it.
 
 > Example: an agent with a phone-mcp server connected calls
-> `[mcp phone]take_photo[/mcp]`. The returned image is described by the vision
-> provider; with `send_to_pool` on and `mcp_phone` set as a known source, the
-> description surfaces in the prompt as a live sensory input.
+> `[mcp phone]take_photo[/mcp]`. With Native vision, it looks at the photo on its
+> next step. With a described driver, `send_to_pool` on and `mcp_phone` set as a
+> known source, the description surfaces in the prompt as a live sensory input.
 
 ## Notes
 
@@ -110,5 +116,4 @@ described, instead of silently losing it.
 - Server health status is tracked automatically — a failed tool call marks the server as unhealthy until it succeeds again.
 - Servers added by the agent via `[mcp connect]` are flagged as agent-added, which makes them easy to identify and review in the UI.
 - Legacy SSE servers are stateless per call in DepthNet — each tool call opens a short-lived stream with a fresh session. This is slightly less efficient than Streamable HTTP (an extra handshake per call) but requires no persistent connection, which suits the per-cycle execution model. Imperceptible on a local network.
-- Tools that return images have them resolved to text via the vision capability; see Vision. Without vision configured, image results
-are noted but not described.
+- Tools that return images are seen natively or described, depending on the vision capability; see Image results above. Without vision configured, image results are noted but not described.

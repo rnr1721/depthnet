@@ -3,6 +3,7 @@
 namespace App\Services\Agent\ContextBuilder\Traits;
 
 use App\Models\Message;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 
 /**
  * Trait for cleaning message content in context builders
@@ -43,8 +44,10 @@ trait ContentCleaningTrait
         // whose content may be empty, and the entire payload is in the metadata
         $metadata = $message->metadata ?? [];
         $hasToolPayload = !empty($metadata['tool_calls_raw']) || !empty($metadata['tool_results']);
+        // A native-vision image with no text is still a message.
+        $hasImages = !empty(VisionImageStore::refsFromMetadata($metadata));
 
-        if (empty($cleanContent) && !$hasToolPayload) {
+        if (empty($cleanContent) && !$hasToolPayload && !$hasImages) {
             return null;
         }
 
@@ -53,6 +56,9 @@ trait ContentCleaningTrait
             'content' => $cleanContent,
             'from_user_id' => $message->from_user_id,
             'metadata' => $metadata,
+            // Row id, so later passes can write back to the message (native
+            // vision caches image descriptions). Engines ignore unknown keys.
+            'message_id' => $message->id,
         ];
     }
 

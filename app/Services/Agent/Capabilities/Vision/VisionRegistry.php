@@ -5,8 +5,9 @@ namespace App\Services\Agent\Capabilities\Vision;
 use App\Contracts\Agent\Capabilities\CapabilityProviderInterface;
 use App\Services\Agent\Capabilities\AbstractCapabilityRegistry;
 use App\Services\Agent\Capabilities\Vision\Drivers\ClaudeVisionProvider;
-use App\Services\Agent\Capabilities\Vision\Drivers\DeepSeekVisionProvider;
+use App\Services\Agent\Capabilities\Vision\Drivers\NativeVisionProvider;
 use App\Services\Agent\Capabilities\Vision\Drivers\NovitaVisionProvider;
+use Illuminate\Container\Container;
 
 /**
  * Registry for vision capability providers.
@@ -25,6 +26,9 @@ class VisionRegistry extends AbstractCapabilityRegistry
      * Instantiate the correct provider class for the given driver name.
      * Add a new match arm when adding a new vision driver.
      *
+     * The native driver is created unbound; makeForPreset() binds the preset
+     * (see PresetBoundProviderInterface).
+     *
      * @param  string               $driverName
      * @param  array<string, mixed> $config
      */
@@ -32,8 +36,9 @@ class VisionRegistry extends AbstractCapabilityRegistry
     {
         return match ($driverName) {
             'novita' => new NovitaVisionProvider($this->http, $this->logger, $config),
-            'claude'   => new ClaudeVisionProvider($this->http, $this->logger, $config),
-            default    => throw new \InvalidArgumentException(
+            'claude' => new ClaudeVisionProvider($this->http, $this->logger, $config),
+            NativeVisionProvider::DRIVER => new NativeVisionProvider($this->logger, Container::getInstance(), $config),
+            default  => throw new \InvalidArgumentException(
                 "No instantiation logic for vision driver '{$driverName}'."
             ),
         };

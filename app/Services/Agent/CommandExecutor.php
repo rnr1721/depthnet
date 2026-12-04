@@ -292,7 +292,12 @@ class CommandExecutor implements CommandExecutorInterface
     }
 
     /**
-     * Merges execution meta strings from base and override arrays.
+     * Merges execution meta from successive commands of one cycle.
+     *
+     *   strings → joined with a space (speak, skill numbers…)
+     *   lists   → concatenated (native image references from several tool
+     *             calls; before, the last call silently replaced the others)
+     *   other   → the later value wins (handoff and other associative data)
      *
      * @param array $base Base execution meta
      * @param array $override Override execution meta
@@ -303,6 +308,9 @@ class CommandExecutor implements CommandExecutorInterface
         foreach ($override as $key => $value) {
             if (isset($base[$key]) && is_string($base[$key]) && is_string($value)) {
                 $base[$key] .= ' ' . $value;
+            } elseif (isset($base[$key]) && is_array($base[$key]) && is_array($value)
+                && array_is_list($base[$key]) && array_is_list($value)) {
+                $base[$key] = array_merge($base[$key], $value);
             } else {
                 $base[$key] = $value;
             }

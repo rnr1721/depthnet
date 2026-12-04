@@ -72,6 +72,11 @@ Route::middleware('auth')->group(function () {
         Route::get('new-messages/{lastId?}', [ChatController::class, 'getNewMessages'])->name('new-messages');
         Route::get('users', [ChatController::class, 'getUsers'])->name('users');
         Route::get('status', [ChatController::class, 'getAgentStatus'])->name('status');
+        // Images shown to a native-vision model (thumbnails). Access follows the
+        // message's preset — checked in the controller, like the rest of chat.
+        Route::get('image/{messageId}/{index}', [ChatController::class, 'showImage'])
+            ->where(['messageId' => '[0-9]+', 'index' => '[0-9]+'])
+            ->name('image');
 
         // Admin only: destructive actions and agent configuration
         Route::middleware(AdminMiddleware::class)->group(function () {

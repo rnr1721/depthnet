@@ -128,7 +128,11 @@ use App\Services\Agent\Capabilities\Speech\SttService;
 use App\Services\Agent\Capabilities\Speech\TtsRegistry;
 use App\Services\Agent\Capabilities\Speech\TtsService;
 use App\Services\Agent\Capabilities\Vision\Drivers\ClaudeVisionProvider;
+use App\Services\Agent\Capabilities\Vision\Drivers\NativeVisionProvider;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use App\Services\Agent\Capabilities\Vision\Drivers\NovitaVisionProvider;
+use App\Services\Agent\Capabilities\Vision\NativeImageContextPreparer;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\Capabilities\Vision\VisionRegistry;
 use App\Services\Agent\Capabilities\Vision\VisionService;
 use App\Services\Agent\Cleanup\PresetCleanupFactory;
@@ -435,10 +439,31 @@ class AiServiceProvider extends ServiceProvider
                 )
             );
 
+            // Native: the preset's own chat model sees images. Prototype only
+            // (config fields / validation); the real instance is bound to a
+            // preset in makeForPreset(). Gets the container, not the engine
+            // services — those are resolved lazily on first describe.
+            $registry->register(
+                new NativeVisionProvider(
+                    $app->make(LoggerInterface::class),
+                    $app,
+                )
+            );
+
             return $registry;
         });
 
         $this->app->singleton(VisionServiceInterface::class, VisionService::class);
+
+        // Files of images shown to a native-vision model (see VisionImageStore).
+        $this->app->singleton(VisionImageStore::class, fn ($app) => new VisionImageStore(
+            $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'),
+            $app->make(LoggerInterface::class),
+        ));
+
+        // Optional dependency of Agent: must be bound explicitly, otherwise the
+        // container (Laravel 11+) silently injects the parameter's default null.
+        $this->app->singleton(NativeImageContextPreparer::class);
 
         $this->app->singleton(TgcliRunner::class, fn ($app) => new TgcliRunner(
             $app->make(\Illuminate\Process\Factory::class),
@@ -615,6 +640,7 @@ class AiServiceProvider extends ServiceProvider
             $app->make(VisionServiceInterface::class),
             $app->make(LoggerInterface::class),
             storage_path('app/messenger_tmp'),
+            $app->make(NativeImageIntake::class),
         ));
 
         $this->app->singleton(TerminalServiceInterface::class, TerminalService::class);

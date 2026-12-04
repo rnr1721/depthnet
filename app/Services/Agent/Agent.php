@@ -23,6 +23,7 @@ use App\Contracts\Agent\ShortcodeManagerServiceInterface;
 use App\Contracts\Agent\ToolSchemaBuilderInterface;
 use App\Contracts\Chat\ChatStatusServiceInterface;
 use App\Models\AiPreset;
+use App\Services\Agent\Capabilities\Vision\NativeImageContextPreparer;
 use App\Services\Agent\DTO\ModelRequestDTO;
 use App\Services\Agent\Plugins\CompactPlugin;
 use App\Services\Agent\Plugins\ReflectPlugin;
@@ -99,6 +100,7 @@ class Agent implements AgentInterface
         protected ?CompactionServiceInterface $compaction = null,
         protected ?ModePromptSwitcherInterface $modePromptSwitcher = null,
         protected ?GoalServiceInterface $goalService = null,
+        protected ?NativeImageContextPreparer $nativeImages = null,
     ) {
     }
 
@@ -145,7 +147,24 @@ class Agent implements AgentInterface
         $mode           = $this->chatStatusService->getChatStatus() ? self::MODE_CYCLE : self::MODE_SINGLE;
         $contextBuilder = $this->contextBuilderFactory->getContextBuilder($mode);
 
-        return $contextBuilder->build($preset);
+        $context = $contextBuilder->build($preset);
+
+        // Native vision: decide which images the model sees this cycle. After
+        // the builder on purpose — RAG and inner voices inside it saw only the
+        // text markers. Both the pre-pass and the speaking pass get the result.
+        // A failure here must never cost the cycle: fall back to plain text.
+        if ($this->nativeImages !== null) {
+            try {
+                $context = $this->nativeImages->prepare($context, $preset);
+            } catch (\Throwable $e) {
+                $this->logger->warning('Agent: native image preparation failed — text only this cycle', [
+                    'preset_id' => $preset->getId(),
+                    'error'     => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return $context;
     }
 
     /**

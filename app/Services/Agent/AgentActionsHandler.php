@@ -22,6 +22,7 @@ use App\Contracts\Chat\InputPoolServiceInterface;
 use App\Models\AiPreset;
 use App\Models\Message;
 use App\Services\Agent\Behavior\OutcomeSignal;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\DTO\ActionsResponseDTO;
 use App\Services\Agent\DTO\AgentResponseDTO;
 use App\Services\Agent\Skills\SkillLoadService;
@@ -499,6 +500,8 @@ class AgentActionsHandler implements AgentActionsHandlerInterface
             $baseMetadata['content_duplicated_in_system'] = true;
         }
 
+        $baseMetadata = $this->withToolImages($baseMetadata, $actionsResult);
+
         $message = $this->messageModel->create([
             'role'               => $actionsResult->getRole(),
             'content'            => $response->getResponse(),
@@ -560,6 +563,8 @@ class AgentActionsHandler implements AgentActionsHandlerInterface
             $metadata['content_duplicated_in_system'] = true;
         }
 
+        $metadata = $this->withToolImages($metadata, $actionsResult);
+
         // Primary message: assistant turn with tool_calls JSON in metadata.
         $message = $this->messageModel->create([
             'role'               => 'command',
@@ -585,6 +590,28 @@ class AgentActionsHandler implements AgentActionsHandlerInterface
         }
 
         return $message;
+    }
+
+    /**
+     * Native vision: attach image references returned by tools to the agent
+     * row of this cycle.
+     *
+     * The agent row (command/thinking) is the one row of a cycle that is in the
+     * context window in BOTH persistence modes — system result rows (internal
+     * mode) are outside it. NativeImageContextPreparer delivers the images with
+     * the next user turn, i.e. right where the model reads the tool results.
+     * Same aging (visible_turns) as images sent in chat; the chat UI shows them
+     * as thumbnails on this row.
+     */
+    private function withToolImages(array $metadata, AiActionsResponseInterface $actionsResult): array
+    {
+        $images = $actionsResult->getImages();
+
+        if (!empty($images)) {
+            $metadata[VisionImageStore::META_KEY] = array_values($images);
+        }
+
+        return $metadata;
     }
 
     /**

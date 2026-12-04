@@ -6,6 +6,8 @@ use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Contracts\Chat\ChatFileAttachmentServiceInterface;
 use App\Models\AiPreset;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
+use App\Services\Agent\Capabilities\Vision\ImageTrace;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\FileStorage\FileProcessorRegistry;
 use App\Services\Agent\FileStorage\FileService;
 use Illuminate\Http\UploadedFile;
@@ -27,6 +29,14 @@ use Psr\Log\LoggerInterface;
  *
  * The visible limit applies ONLY to what goes into the message. In documents
  * mode the file is stored/chunked in full; only the inline preview is truncated.
+ *
+ * Native vision (vision driver "native", $allowNative = true): images are not
+ * described on the way in. They are normalized, stored in VisionImageStore and
+ * returned as 'images' references, which the caller puts into the message's
+ * metadata AT CREATION (the agent job may start right after create()). The
+ * model then sees the image itself. In documents mode the image is ALSO stored
+ * as a document, as before. The caller passes $allowNative = false where the
+ * message cannot carry metadata (input pool accumulating without dispatch).
  */
 class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
 {
@@ -42,6 +52,7 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
         protected FileProcessorRegistry $processorRegistry,
         protected VisionServiceInterface $visionService,
         protected LoggerInterface $logger,
+        protected VisionImageStore $imageStore,
     ) {
     }
 
@@ -57,10 +68,10 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
      * @param  UploadedFile[]  $uploads
      * @return array{annotation: string|null, file_ids: int[], files: array}
      */
-    public function process(array $uploads, AiPreset $preset): array
+    public function process(array $uploads, AiPreset $preset, bool $allowNative = true): array
     {
         if (empty($uploads)) {
-            return ['annotation' => null, 'file_ids' => [], 'files' => []];
+            return ['annotation' => null, 'file_ids' => [], 'files' => [], 'images' => []];
         }
 
         $limit   = $this->resolveVisibleLimit($preset);
@@ -68,6 +79,8 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
         $blocks  = [];   // inline content previews
         $fileIds = [];
         $files   = [];
+        $images  = [];   // native-vision references (see VisionImageStore)
+        $native  = $allowNative && $this->visionService->isNative($preset);
 
         foreach ($uploads as $upload) {
             if (!($upload instanceof UploadedFile) || !$upload->isValid()) {
@@ -75,6 +88,18 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
             }
 
             $name = $upload->getClientOriginalName();
+
+            // Native vision: besides storing the image as a document (RAG gets a
+            // description from ImageFileProcessor), let the model SEE it now.
+            // Read before FileService moves the upload. A failure here only costs
+            // the native copy — the document path below is unaffected.
+            if ($native && str_starts_with((string) $upload->getMimeType(), 'image/')) {
+                $ref = $this->storeNative($upload, $name, $preset);
+                if ($ref !== null) {
+                    $images[] = $ref;
+                    $blocks[] = $this->nativePhotoBlock($ref);
+                }
+            }
 
             try {
                 $file = $this->fileService->store(
@@ -114,7 +139,7 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
         }
 
         if (empty($notes)) {
-            return ['annotation' => null, 'file_ids' => [], 'files' => []];
+            return ['annotation' => null, 'file_ids' => [], 'files' => [], 'images' => $images];
         }
 
         $hint = $this->buildHint($preset);
@@ -132,6 +157,7 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
             'annotation' => $annotation,
             'file_ids'   => $fileIds,
             'files'      => $files,
+            'images'     => $images,
         ];
     }
 
@@ -149,15 +175,17 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
      * @param  UploadedFile[]  $uploads
      * @return array{annotation: string|null, photos: array}
      */
-    public function describeForChat(array $uploads, AiPreset $preset): array
+    public function describeForChat(array $uploads, AiPreset $preset, bool $allowNative = true): array
     {
         if (empty($uploads)) {
-            return ['annotation' => null, 'photos' => []];
+            return ['annotation' => null, 'photos' => [], 'images' => []];
         }
 
         $limit  = $this->resolveVisibleLimit($preset);
         $blocks = [];
         $photos = [];
+        $images = [];
+        $native = $allowNative && $this->visionService->isNative($preset);
 
         foreach ($uploads as $upload) {
             if (!($upload instanceof UploadedFile) || !$upload->isValid()) {
@@ -168,7 +196,18 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
             $mime = $upload->getMimeType() ?: 'application/octet-stream';
 
             if (str_starts_with($mime, 'image/')) {
-                $blocks[] = $this->showImage($upload, $name, $mime, $preset, $photos);
+                $ref = $native ? $this->storeNative($upload, $name, $preset) : null;
+
+                if ($ref !== null) {
+                    $images[] = $ref;
+                    $photos[] = ['original_name' => $ref['name'], 'described' => false, 'native' => true];
+                    $blocks[] = $this->nativePhotoBlock($ref);
+                } else {
+                    // Not native, or the native copy could not be stored (e.g. no
+                    // Imagick and an exotic format): describe it — with the native
+                    // driver that is the preset's own model.
+                    $blocks[] = $this->showImage($upload, $name, $mime, $preset, $photos);
+                }
             } else {
                 $blocks[] = $this->showDocument($upload, $name, $mime, $limit);
             }
@@ -176,13 +215,56 @@ class ChatFileAttachmentService implements ChatFileAttachmentServiceInterface
 
         $blocks = array_filter($blocks);
         if (empty($blocks)) {
-            return ['annotation' => null, 'photos' => []];
+            return ['annotation' => null, 'photos' => [], 'images' => []];
         }
 
         return [
             'annotation' => "\n\n" . implode("\n", $blocks),
             'photos'     => $photos,
+            'images'     => $images,
         ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Native vision — the image itself goes to the model
+    // -------------------------------------------------------------------------
+
+    /**
+     * Normalize and store an uploaded image for native vision. Returns the
+     * reference for Message::metadata['images'], or null on any failure (the
+     * caller then falls back to a description).
+     */
+    private function storeNative(UploadedFile $upload, string $name, AiPreset $preset): ?array
+    {
+        try {
+            $bytes = @file_get_contents($upload->getRealPath());
+            if ($bytes === false || $bytes === '') {
+                return null;
+            }
+
+            $image = ImageData::fromBinary($bytes, $upload->getMimeType() ?: 'image/jpeg', "chat:{$name}");
+            $image = $this->visionService->normalize($image, $preset);
+
+            return $this->imageStore->put($preset->getId(), $image, $name);
+
+        } catch (\Throwable $e) {
+            $this->logger->warning('ChatFileAttachmentService: native image not stored, describing instead', [
+                'preset_id' => $preset->getId(),
+                'filename'  => $name,
+                'error'     => $e->getMessage(),
+            ]);
+            return null;
+        }
+    }
+
+    /**
+     * Text marker for a natively seen image. The model gets the image block
+     * itself next to this text; the marker names it, so later turns (and the
+     * aged-image replacement) can refer to it. Same ```photo``` chip in the UI.
+     */
+    private function nativePhotoBlock(array $ref): string
+    {
+        return ImageTrace::marker($ref);
     }
 
     // -------------------------------------------------------------------------

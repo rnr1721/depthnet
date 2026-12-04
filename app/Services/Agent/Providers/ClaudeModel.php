@@ -8,6 +8,7 @@ use App\Contracts\Agent\Models\AIModelEngineInterface;
 use App\Exceptions\AiModelException;
 use App\Services\Agent\DTO\ModelResponseDTO;
 use App\Services\Agent\Providers\Traits\AiModelPromptTrait;
+use App\Services\Agent\Providers\Traits\RendersImageContent;
 use App\Services\Agent\Providers\Traits\RetriesTransientErrors;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Cache\CacheManager;
@@ -21,6 +22,7 @@ use Psr\Log\LoggerInterface;
 class ClaudeModel implements AIModelEngineInterface
 {
     use AiModelPromptTrait;
+    use RendersImageContent;
     use RetriesTransientErrors;
 
     protected string $serverUrl;
@@ -611,7 +613,7 @@ class ClaudeModel implements AIModelEngineInterface
             $hasToolCalls   = $role === 'command' && !empty($metadata['tool_calls_raw']);
             $hasToolResults = $role === 'result'  && !empty($metadata['tool_results']);
 
-            if (empty(trim((string)$content)) && !$hasToolCalls && !$hasToolResults) {
+            if (empty(trim((string) $content)) && !$hasToolCalls && !$hasToolResults && !$this->hasImageContent($metadata)) {
                 continue;
             }
 
@@ -619,7 +621,7 @@ class ClaudeModel implements AIModelEngineInterface
                 case 'user':
                     $messages[] = [
                         'role'    => 'user',
-                        'content' => $content,
+                        'content' => $this->userContent((string) $content, $metadata, self::IMAGE_FORMAT_ANTHROPIC),
                     ];
                     break;
 

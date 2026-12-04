@@ -176,6 +176,8 @@ export default {
   chat_send_offline: "No connection to the server. The text is kept.",
   chat_send_session_expired: "Session expired — reload the page. The text is kept as a draft.",
   chat_draft_restored: "draft restored",
+  chat_photo_native: "The model sees this image",
+  chat_photo_unavailable: "The model cannot see this image",
   settings_user_can_run_commands: "User can run model commands",
   settings_user_can_run_commands_desc: "If enabled, admin users will be able to run commands in the chat.",
   settings_header: "System Configuration and AI Settings",

@@ -90,6 +90,21 @@ Elements are referenced by their **number** from the snapshot (preferred). A CSS
 
 The `type` command also accepts a legacy JSON form — `{"selector":"...","text":"...","submit":true}` — for backward compatibility, but the `number | text` pipe form is simpler and preferred.
 
+## Direct image links
+
+When the agent opens a URL that points straight at an image, Chromium shows it in its
+built-in viewer and the snapshot contains no pixels — just the title. The plugin
+detects this, downloads the image (up to 10 MB) and passes it to the preset's
+[vision capability](../capabilities/vision.md):
+
+- **Native driver** — the agent sees the image itself with its next input; the
+  snapshot ends with `👁 Image opened — attached to your next input as "photo.jpg"`.
+- **Described driver** — a description is appended: `👁 Vision: …`.
+- **No vision** — `👁 Vision: not configured for this preset — image received but not analysed.`
+
+Only the file name from the URL path is used as the image label — query strings,
+which may carry access tokens, are never shown to the model or logged.
+
 ## A typical login flow
 
 ```

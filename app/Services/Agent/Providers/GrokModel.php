@@ -8,6 +8,7 @@ use App\Contracts\Agent\Models\AIModelEngineInterface;
 use App\Exceptions\AiModelException;
 use App\Services\Agent\DTO\ModelResponseDTO;
 use App\Services\Agent\Providers\Traits\AiModelPromptTrait;
+use App\Services\Agent\Providers\Traits\RendersImageContent;
 use App\Services\Agent\Providers\Traits\RetriesTransientErrors;
 use Illuminate\Cache\CacheManager;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -39,6 +40,7 @@ use Psr\Log\LoggerInterface;
 class GrokModel implements AIModelEngineInterface
 {
     use AiModelPromptTrait;
+    use RendersImageContent;
     use RetriesTransientErrors;
 
     protected string $apiKey;
@@ -593,13 +595,13 @@ class GrokModel implements AIModelEngineInterface
             $hasToolCalls   = $role === 'command' && !empty($metadata['tool_calls_raw']);
             $hasToolResults = $role === 'result'  && !empty($metadata['tool_results']);
 
-            if (empty(trim((string) $content)) && !$hasToolCalls && !$hasToolResults) {
+            if (empty(trim((string) $content)) && !$hasToolCalls && !$hasToolResults && !$this->hasImageContent($metadata)) {
                 continue;
             }
 
             switch ($role) {
                 case 'user':
-                    $messages[] = ['role' => 'user', 'content' => $content];
+                    $messages[] = ['role' => 'user', 'content' => $this->userContent((string) $content, $metadata, self::IMAGE_FORMAT_OPENAI)];
                     break;
 
                 case 'command':

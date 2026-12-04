@@ -17,6 +17,7 @@ use App\Models\AiPreset;
 use App\Services\Agent\Capabilities\Messenger\DTO\MessengerResult;
 use App\Services\Agent\Capabilities\Messenger\Inbound\MediaInterpreter;
 use App\Services\Agent\Capabilities\Messenger\MessengerFormatter;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
@@ -365,6 +366,16 @@ class MessengerPlugin implements CommandPluginInterface
 
         if ($result === null || !$result->succeeded()) {
             throw new \RuntimeException('Message #' . $messageId . ': ' . ($result?->text ?? 'nothing to interpret'));
+        }
+
+        // Native vision: the photo goes to the model itself, with its next input
+        // (same path as images from MCP and the browser).
+        if ($result->isAttachedImage()) {
+            $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, [$result->imageRef]);
+
+            return trim("Message #{$messageId} " . ($result->media?->label() ?? '')
+                . " — attached to your next input as \"{$result->imageRef['name']}\"."
+                . ($question !== null ? ' Answer the question by looking at it.' : ''));
         }
 
         return trim("Message #{$messageId} " . ($result->media?->label() ?? '') . ' ' . $result->render());

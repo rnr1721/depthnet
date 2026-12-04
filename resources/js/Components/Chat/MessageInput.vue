@@ -194,7 +194,7 @@
         </div>
 
         <!-- Submit -->
-        <button type="submit" @pointerdown.prevent :disabled="disabled || !content.trim() || isProcessing" :class="[
+        <button type="submit" @pointerdown.prevent :disabled="disabled || !canSend || isProcessing" :class="[
           'px-4 sm:px-6 py-3 rounded-xl font-medium transition-all transform flex-shrink-0',
           'focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2',
           'disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none',
@@ -370,6 +370,8 @@ const mobileMicClass = computed(() => [
 const attachedFiles = ref([]);
 const fileInput = ref(null);
 const hasAnyAttachment = computed(() => attachedFiles.value.length > 0);
+// Text OR files: "just a photo" is a complete message (server allows it too).
+const canSend = computed(() => content.value.trim() !== '' || hasAnyAttachment.value);
 // 'chat' = show to agent now (described, not stored); 'documents' = embed as file
 const attachMode = ref('chat');
 
@@ -510,7 +512,7 @@ function autoResize() {
  * text, the files and the draft.
  */
 function handleSubmit() {
-  if (!content.value.trim() || props.disabled || props.isProcessing) return;
+  if (!canSend.value || props.disabled || props.isProcessing) return;
   const mode = !hasAnyAttachment.value ? 'documents' : (props.canAttachToDocs ? attachMode.value : 'chat');
   showEmoji.value = false;
   showPreview.value = false;

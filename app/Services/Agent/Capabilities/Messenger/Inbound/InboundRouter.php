@@ -12,6 +12,7 @@ use App\Models\Message;
 use App\Services\Agent\Capabilities\Messenger\DTO\InboundMessage;
 use App\Services\Agent\Capabilities\Messenger\DTO\InboundSettings;
 use App\Services\Agent\Capabilities\Messenger\MessengerFormatter;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Psr\Log\LoggerInterface;
 
@@ -91,11 +92,18 @@ class InboundRouter
         $wake     = false;
         $blocks   = [];
         $meta     = [];
+        $images   = []; // native-vision references for the history message
         $target   = $settings->replyViaSpeak ? $this->replyTarget($settings, $messages) : null;
         $header   = $this->header($provider, count($messages), $target);
 
         foreach ($messages as $m) {
-            $block = $this->formatter->inboundBlock($m, $this->interpretMedia($preset, $provider, $m));
+            // Pool items are plain text: there, images are described as before.
+            $interpretation = $this->interpretMedia($preset, $provider, $m, allowNative: !$usePool);
+            if ($interpretation?->isAttachedImage()) {
+                $images[] = $interpretation->imageRef;
+            }
+
+            $block = $this->formatter->inboundBlock($m, $interpretation?->render());
             $wake  = $wake || $settings->wakes($m);
 
             $meta[] = [
@@ -149,6 +157,12 @@ class InboundRouter
                 }
             }
         } else {
+            // Native vision: the photos ride on the message itself, written at
+            // creation (the wake below may start a cycle right away).
+            if ($images !== []) {
+                $baseMeta[VisionImageStore::META_KEY] = $images;
+            }
+
             $content = $header . "\n\n" . implode("\n\n", $blocks);
             $created = $this->createUserMessage($presetId, $content, $baseMeta);
         }
@@ -215,16 +229,26 @@ class InboundRouter
         return false;
     }
 
-    private function interpretMedia(AiPreset $preset, MessengerProviderInterface $provider, InboundMessage $m): ?string
-    {
+    private function interpretMedia(
+        AiPreset $preset,
+        MessengerProviderInterface $provider,
+        InboundMessage $m,
+        bool $allowNative = true,
+    ): ?MediaInterpretation {
         if ($m->media === null) {
             return null;
         }
 
         try {
-            return $this->media
-                ->interpret($preset, $provider, $m->chat->address(), $m->id, $m->media)
-                ?->render();
+            return $this->media->interpret(
+                $preset,
+                $provider,
+                $m->chat->address(),
+                $m->id,
+                $m->media,
+                null,
+                $allowNative,
+            );
         } catch (\Throwable $e) {
             $this->logger->warning('InboundRouter: media interpretation failed', [
                 'preset_id' => $preset->getId(),

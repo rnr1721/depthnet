@@ -14,7 +14,9 @@ class SendMessageRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'content' => 'required|string',
+            // Text may be empty when files are attached: "just a photo" is a normal
+            // message once the model can see images.
+            'content'   => ['nullable', 'string', 'required_without:files'],
             'preset_id' => 'nullable|integer|exists:ai_presets,id',
             'files'     => ['nullable', 'array', 'max:10'],
             'files.*'   => ['file', 'max:51200'],

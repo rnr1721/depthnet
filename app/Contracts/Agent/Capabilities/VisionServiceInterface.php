@@ -37,4 +37,23 @@ interface VisionServiceInterface
      * Whether recognized media should be routed into the input pool.
      */
     public function shouldSendToPool(AiPreset $preset): bool;
+
+    /**
+     * Whether the preset's active vision driver is native: images may be passed
+     * to the preset's own model instead of being described first.
+     */
+    public function isNative(AiPreset $preset): bool;
+
+    /**
+     * The bound native provider (for its visibleTurns()/agedImagesMode()),
+     * or null when the active driver is not native.
+     */
+    public function nativeProvider(AiPreset $preset): ?NativeVisionProviderInterface;
+
+    /**
+     * Apply the preset's normalization settings (resize/format/quality).
+     * Returns the original on any failure. Used to store images for native
+     * vision in the exact shape that will later be sent to the model.
+     */
+    public function normalize(ImageData $image, AiPreset $preset): ImageData;
 }

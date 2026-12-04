@@ -383,7 +383,7 @@ function handleTogglePresetActive(presetId, value) {
  * @param {string|null} draftKey  set when the text came from the input field
  */
 async function sendMessage(content, files = [], attachMode = 'documents', draftKey = null) {
-  if (!content.trim() || isProcessing.value) return;
+  if ((!content.trim() && !files.length) || isProcessing.value) return;
 
   const fromInput = draftKey !== null;
   isProcessing.value = true;
@@ -393,7 +393,9 @@ async function sendMessage(content, files = [], attachMode = 'documents', draftK
   isUserAtBottom.value = true;
   shouldAutoRefresh.value = true;
 
-  const tempId = addPendingMessage(content);
+  // Photo without text: the pending bubble shows the file names until the
+  // server answers with the real message (and its thumbnails).
+  const tempId = addPendingMessage(content.trim() ? content : files.map(f => `📎 ${f.name}`).join('\n'));
   messagesComponent.value?.scrollToBottom();
 
   const body = new FormData();

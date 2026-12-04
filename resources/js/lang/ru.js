@@ -176,6 +176,8 @@ export default {
   chat_send_offline: "Нет связи с сервером. Текст сохранён.",
   chat_send_session_expired: "Сессия истекла, обнови страницу. Текст сохранён как черновик.",
   chat_draft_restored: "черновик восстановлен",
+  chat_photo_native: "Модель видит изображение",
+  chat_photo_unavailable: "изображение недоступно",
   settings_user_can_run_commands: "Пользователь может выполнять команды как модель",
   settings_user_can_run_commands_desc: "При включении администраторы смогут выполнять команды в чате аналогично модели.",
   settings_header: "Конфигурация системы и настройки ИИ",

@@ -33,6 +33,7 @@ use App\Contracts\Agent\CommandPreProcessorInterface;
 use App\Contracts\Agent\CommandPreRunnerInterface;
 use App\Contracts\Agent\CommandResultPoolInterface;
 use App\Contracts\Agent\Compaction\CompactionServiceInterface;
+use App\Contracts\Agent\Console\PluginConsoleServiceInterface;
 use App\Contracts\Agent\ContextBuilder\ContextBuilderFactoryInterface;
 use App\Contracts\Agent\ContextModeResolverInterface;
 use App\Contracts\Agent\ContextWindow\ContextMeterInterface;
@@ -159,6 +160,7 @@ use App\Services\Agent\CommandPreProcessor;
 use App\Services\Agent\CommandPreRunner;
 use App\Services\Agent\CommandResultPoolService;
 use App\Services\Agent\Compaction\CompactionService;
+use App\Services\Agent\Console\PluginConsoleService;
 use App\Services\Agent\ContextBuilder\ContextBuilderFactory;
 use App\Services\Agent\ContextModeResolver;
 use App\Services\Agent\ContextWindow\MessageCountMeter;
@@ -720,6 +722,8 @@ class AiServiceProvider extends ServiceProvider
         $this->app->bind(ContractMemoWriterInterface::class, ContractMemoWriter::class);
 
         $this->app->singleton(WakeScheduleServiceInterface::class, WakeScheduleService::class);
+
+        $this->app->bind(PluginConsoleServiceInterface::class, PluginConsoleService::class);
 
     }
 

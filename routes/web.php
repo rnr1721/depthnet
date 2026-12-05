@@ -32,6 +32,7 @@ use App\Http\Controllers\Admin\WakeScheduleController;
 use App\Http\Controllers\Admin\WorkspaceController;
 use App\Http\Controllers\ApiKeyController;
 use App\Http\Controllers\Auth\AuthController;
+use App\Http\Controllers\ChatConsoleController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\VoiceController;
@@ -88,6 +89,10 @@ Route::middleware('auth')->group(function () {
             Route::put('preset/{id}', [ChatController::class, 'updatePreset'])->name('preset.update');
             Route::get('message/{messageId}/system-prompt', [ChatController::class, 'getSystemPrompt'])->name('message.system-prompt');
         });
+
+        Route::get('console/plugins', [ChatConsoleController::class, 'plugins'])->name('console.plugins');
+        Route::post('console/run', [ChatConsoleController::class, 'run'])->middleware('throttle:60,1')->name('console.run');
+
     });
 
     // Voice: speak/transcribe call paid external APIs -> rate limit

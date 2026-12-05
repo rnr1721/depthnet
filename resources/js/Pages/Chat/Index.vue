@@ -64,6 +64,9 @@
       <!-- Log view: mounted on first open, then kept alive (v-show) -->
       <LogViewer v-if="logMounted" v-show="activeView === 'log'" :isDark="isDark" :active="activeView === 'log'" />
 
+      <ConsoleView v-if="consoleMounted" v-show="activeView === 'console'" :presetId="selectedPresetId" :isDark="isDark"
+        :active="activeView === 'console'" />
+
       <!-- Loading state -->
       <div v-if="isInitialLoading" v-show="activeView === 'chat'" :class="[
         'flex-1 flex items-center justify-center',
@@ -142,6 +145,7 @@ import MessageInput from '@/Components/Chat/MessageInput.vue';
 import AboutModal from '@/Components/Chat/AboutModal.vue';
 import ClearHistoryModal from '@/Components/Chat/ClearHistoryModal.vue';
 import LogViewer from '@/Components/Chat/LogViewer.vue';
+import ConsoleView from '@/Components/Chat/ConsoleView.vue';
 import AgentStatusBar from '@/Components/Chat/AgentStatusBar.vue';
 
 import { useTheme } from '@/Composables/useTheme';
@@ -227,8 +231,10 @@ const selectedAgentId = ref(null);
 // ── View tabs (chat / log) ──
 const activeView = ref('chat');
 const logMounted = ref(false);
+const consoleMounted = ref(false);
 watch(activeView, (v) => {
   if (v === 'log') logMounted.value = true;
+  if (v === 'console') consoleMounted.value = true;
   if (v === 'chat') {
     // Returning to chat: container was display:none, re-pin to bottom
     nextTick(() => { if (isUserAtBottom.value) messagesComponent.value?.scrollToBottom(); });
@@ -236,6 +242,7 @@ watch(activeView, (v) => {
 });
 const viewTabs = computed(() => [
   { id: 'chat', icon: '💬', label: currentPreset.value?.name || t('chat') },
+  { id: 'console', icon: '⌨️', label: t('console_tab') },
   { id: 'log', icon: '📜', label: t('log_tab') },
 ]);
 

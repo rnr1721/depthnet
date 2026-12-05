@@ -1730,5 +1730,20 @@ export default {
   agent_state_gave_up: "повторы исчерпаны",
   agent_reason_network: "нет сети",
   agent_reason_rate_limit: "лимит запросов",
-  agent_reason_overloaded: "провайдер перегружен"
+  agent_reason_overloaded: "провайдер перегружен",
+  console_tab: "Консоль",
+  console_placeholder: "[plugin method]content[/plugin] · Ctrl+Enter — выполнить · ↑ история · [ — подсказки",
+  console_run: "Выполнить (Ctrl+Enter)",
+  console_clear: "Очистить экран",
+  console_plugins: "Плагины",
+  console_filter: "Фильтр…",
+  console_instructions: "Инструкции",
+  console_warning: "Команды выполняются от имени пресета и меняют его данные (память, журнал, песочница…). В историю чата не попадают; сигналы вроде handoff и speak показываются, но не выполняются.",
+  console_empty: "Запуск команд плагинов от имени выбранного пресета — без модели и без токенов.",
+  console_running: "Выполняется…",
+  console_no_output: "(пусто)",
+  console_truncated: "Вывод обрезан для показа.",
+  console_meta_not_applied: "Execution meta (не применяется)",
+  console_disabled: "выкл",
+  console_reuse: "Повторить"
 }

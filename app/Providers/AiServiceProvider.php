@@ -28,6 +28,7 @@ use App\Contracts\Agent\CommandExecutorInterface;
 use App\Contracts\Agent\CommandInstructionBuilderInterface;
 use App\Contracts\Agent\CommandLinterInterface;
 use App\Contracts\Agent\CommandParserInterface;
+use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\CommandPreProcessorInterface;
 use App\Contracts\Agent\CommandPreRunnerInterface;
 use App\Contracts\Agent\CommandResultPoolInterface;
@@ -734,28 +735,28 @@ class AiServiceProvider extends ServiceProvider
      */
     protected function registerPlugins(PluginRegistryInterface $registry, $app): void
     {
+        $logger = $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null;
 
-        // built-in + composer packages
-        $allPlugins = $this->getAllAvailablePlugins();
-
-        foreach ($allPlugins as $pluginClass) {
+        foreach ($this->getAllAvailablePlugins() as $pluginClass) {
             try {
-                $plugin = $app->make($pluginClass);
+                $plugin   = $app->make($pluginClass);
+                $existing = $registry->allRegistered()[$plugin->getName()] ?? null;
+
+                if ($existing !== null && get_class($existing) !== $pluginClass) {
+                    $logger?->warning("Plugin '{$plugin->getName()}' ({$pluginClass}) overrides " . get_class($existing));
+                }
+
                 $registry->register($plugin);
             } catch (\Throwable $e) {
-                if ($app->bound(LoggerInterface::class)) {
-                    $logger = $app->make(LoggerInterface::class);
-                    $logger->error("Failed to register plugin {$pluginClass}: " . $e->getMessage());
-                }
+                $logger?->error("Failed to register plugin {$pluginClass}: " . $e->getMessage());
             }
         }
 
-        $mood = $registry->get('mood');
+        $mood  = $registry->get('mood');
         $heart = $registry->get('heart');
         if ($mood instanceof MoodInfluencerInterface && $heart instanceof HeartPlugin) {
             $heart->setMoodInfluencer($mood);
         }
-
     }
 
     /**
@@ -765,12 +766,45 @@ class AiServiceProvider extends ServiceProvider
      */
     protected function getAllAvailablePlugins(): array
     {
-        $plugins = $this->getBuiltInPlugins();
+        $plugins = array_merge(
+            $this->getBuiltInPlugins(),
+            $this->discoverComposerPlugins(),
+            $this->discoverLocalPlugins(),
+        );
+        return $this->filterAvailablePlugins(array_values(array_unique($plugins)));
+    }
 
-        $composerPlugins = $this->discoverComposerPlugins();
-        $plugins = array_merge($plugins, $composerPlugins);
+    /**
+     * User-local plugins from app/Services/Agent/Plugins/Local (git-ignored).
+     * Only *Plugin.php files are treated as plugins; anything else
+     * (subfolders, helpers) is just autoloadable support code.
+     */
+    protected function discoverLocalPlugins(): array
+    {
+        $dir = app_path('Services/Agent/Plugins/Local');
+        if (!is_dir($dir)) {
+            return [];
+        }
 
-        return $this->filterAvailablePlugins($plugins);
+        $found = [];
+        foreach (glob($dir . '/*Plugin.php') ?: [] as $file) {
+            $class = 'App\\Services\\Agent\\Plugins\\Local\\' . basename($file, '.php');
+
+            try {
+                if (!class_exists($class)) {
+                    continue;
+                }
+                $ref = new \ReflectionClass($class);
+                if ($ref->isInstantiable() && $ref->implementsInterface(CommandPluginInterface::class)) {
+                    $found[] = $class;
+                }
+            } catch (\Throwable $e) {
+                // syntax error in a local plugin must not take the whole app down
+                logger()->error("Local plugin {$class} skipped: " . $e->getMessage());
+            }
+        }
+
+        return $found;
     }
 
     /**

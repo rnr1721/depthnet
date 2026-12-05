@@ -516,11 +516,6 @@ class MessengerPlugin implements CommandPluginInterface
         return ['unread', 'me', 'contacts', 'dialogs'];
     }
 
-    public function needsLongContext(): bool
-    {
-        return true;
-    }
-
     // ── Internals (private — never exposed as commands) ──────────────────────
 
     private function provider(PluginExecutionContext $context): MessengerProviderInterface

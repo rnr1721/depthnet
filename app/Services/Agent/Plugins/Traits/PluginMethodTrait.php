@@ -10,9 +10,8 @@ use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 trait PluginMethodTrait
 {
     /**
-     * Methods on a plugin class that are NOT exposed as commands.
-     * Anything not in this list (and not starting with __) is callable
-     * via [plugin name]content[/plugin].
+     * Never exposed as commands, even if the signature matches.
+     * A command is a public non-static method (string $content, PluginExecutionContext $context): string.
      */
     private const EXCLUDED_METHODS = [
         // Identity / metadata
@@ -31,39 +30,43 @@ trait PluginMethodTrait
         'getPluginExecutionMeta',
     ];
 
+    private function isCommandMethod(string $name): bool
+    {
+        if (in_array($name, self::EXCLUDED_METHODS, true) || str_starts_with($name, '__')
+            || !method_exists($this, $name)) {
+            return false;
+        }
+        $m = new \ReflectionMethod($this, $name);
+        if (!$m->isPublic() || $m->isStatic()
+            || $m->getNumberOfParameters() < 2
+            || $m->getNumberOfRequiredParameters() > 2) {
+            return false;
+        }
+        $type = $m->getParameters()[1]->getType();
+        return $type instanceof \ReflectionNamedType
+            && $type->getName() === PluginExecutionContext::class;
+    }
+
     public function hasMethod(string $method): bool
     {
-
-        $camel = $this->kebabToCamel($method);
-        return (method_exists($this, $method) || method_exists($this, $camel))
-            && !in_array($method, self::EXCLUDED_METHODS, true)
-            && !in_array($camel, self::EXCLUDED_METHODS, true);
+        return $this->isCommandMethod($this->kebabToCamel($method)) || $this->isCommandMethod($method);
     }
 
     public function callMethod(string $method, string $content, PluginExecutionContext $context): string
     {
-        $camel = $this->kebabToCamel($method);
-
-        if (method_exists($this, $camel) && !in_array($camel, self::EXCLUDED_METHODS, true)) {
-            return $this->{$camel}($content, $context);
+        foreach ([$this->kebabToCamel($method), $method] as $name) {
+            if ($this->isCommandMethod($name)) {
+                return $this->{$name}($content, $context);
+            }
         }
-
-        if (method_exists($this, $method) && !in_array($method, self::EXCLUDED_METHODS, true)) {
-            return $this->{$method}($content, $context);
-        }
-
-        throw new \BadMethodCallException(
-            "Method '{$method}' does not exist in " . static::class
-        );
+        throw new \BadMethodCallException("Method '{$method}' does not exist in " . static::class);
     }
 
     public function getAvailableMethods(): array
     {
-        $methods = get_class_methods($this);
-
         return array_values(array_filter(
-            $methods,
-            fn ($m) => !in_array($m, self::EXCLUDED_METHODS, true) && !str_starts_with($m, '__')
+            get_class_methods($this),
+            fn ($m) => $this->isCommandMethod($m),
         ));
     }
 

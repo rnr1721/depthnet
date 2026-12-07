@@ -20,6 +20,7 @@ use App\Contracts\Agent\Capabilities\TtsServiceInterface;
 use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupFactoryInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupServiceInterface;
+use App\Contracts\Agent\Code\CodeServiceInterface;
 use App\Contracts\Agent\Code\LspServiceInterface;
 use App\Contracts\Agent\Code\ProjectAdapterRegistryInterface;
 use App\Contracts\Agent\Code\WorkspaceTopologyServiceInterface;
@@ -27,10 +28,12 @@ use App\Contracts\Agent\CommandExecutorInterface;
 use App\Contracts\Agent\CommandInstructionBuilderInterface;
 use App\Contracts\Agent\CommandLinterInterface;
 use App\Contracts\Agent\CommandParserInterface;
+use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\CommandPreProcessorInterface;
 use App\Contracts\Agent\CommandPreRunnerInterface;
 use App\Contracts\Agent\CommandResultPoolInterface;
 use App\Contracts\Agent\Compaction\CompactionServiceInterface;
+use App\Contracts\Agent\Console\PluginConsoleServiceInterface;
 use App\Contracts\Agent\ContextBuilder\ContextBuilderFactoryInterface;
 use App\Contracts\Agent\ContextModeResolverInterface;
 use App\Contracts\Agent\ContextWindow\ContextMeterInterface;
@@ -127,7 +130,11 @@ use App\Services\Agent\Capabilities\Speech\SttService;
 use App\Services\Agent\Capabilities\Speech\TtsRegistry;
 use App\Services\Agent\Capabilities\Speech\TtsService;
 use App\Services\Agent\Capabilities\Vision\Drivers\ClaudeVisionProvider;
+use App\Services\Agent\Capabilities\Vision\Drivers\NativeVisionProvider;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use App\Services\Agent\Capabilities\Vision\Drivers\NovitaVisionProvider;
+use App\Services\Agent\Capabilities\Vision\NativeImageContextPreparer;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\Capabilities\Vision\VisionRegistry;
 use App\Services\Agent\Capabilities\Vision\VisionService;
 use App\Services\Agent\Cleanup\PresetCleanupFactory;
@@ -140,6 +147,7 @@ use App\Services\Agent\Code\Adapters\Php\GenericPhpAdapter;
 use App\Services\Agent\Code\Adapters\Php\LaravelAdapter;
 use App\Services\Agent\Code\Adapters\Php\SymfonyAdapter;
 use App\Services\Agent\Code\Adapters\Python\PythonAdapter;
+use App\Services\Agent\Code\CodeService;
 use App\Services\Agent\Code\LspService;
 use App\Services\Agent\Code\ProjectAdapterRegistry;
 use App\Services\Agent\Code\WorkspaceTopologyService;
@@ -152,6 +160,7 @@ use App\Services\Agent\CommandPreProcessor;
 use App\Services\Agent\CommandPreRunner;
 use App\Services\Agent\CommandResultPoolService;
 use App\Services\Agent\Compaction\CompactionService;
+use App\Services\Agent\Console\PluginConsoleService;
 use App\Services\Agent\ContextBuilder\ContextBuilderFactory;
 use App\Services\Agent\ContextModeResolver;
 use App\Services\Agent\ContextWindow\MessageCountMeter;
@@ -299,9 +308,9 @@ class AiServiceProvider extends ServiceProvider
 
         $this->app->bind(PresetAccessServiceInterface::class, PresetAccessService::class);
 
-// Agent status: SINGLETON — keeps the phase stack of the cycle
-// running in this worker process (see AgentStatusService).
-$this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::class);
+        // Agent status: SINGLETON — keeps the phase stack of the cycle
+        // running in this worker process (see AgentStatusService).
+        $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::class);
 
         $this->app->singleton(PulseServiceInterface::class, PulseService::class);
 
@@ -433,10 +442,31 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
                 )
             );
 
+            // Native: the preset's own chat model sees images. Prototype only
+            // (config fields / validation); the real instance is bound to a
+            // preset in makeForPreset(). Gets the container, not the engine
+            // services — those are resolved lazily on first describe.
+            $registry->register(
+                new NativeVisionProvider(
+                    $app->make(LoggerInterface::class),
+                    $app,
+                )
+            );
+
             return $registry;
         });
 
         $this->app->singleton(VisionServiceInterface::class, VisionService::class);
+
+        // Files of images shown to a native-vision model (see VisionImageStore).
+        $this->app->singleton(VisionImageStore::class, fn ($app) => new VisionImageStore(
+            $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'),
+            $app->make(LoggerInterface::class),
+        ));
+
+        // Optional dependency of Agent: must be bound explicitly, otherwise the
+        // container (Laravel 11+) silently injects the parameter's default null.
+        $this->app->singleton(NativeImageContextPreparer::class);
 
         $this->app->singleton(TgcliRunner::class, fn ($app) => new TgcliRunner(
             $app->make(\Illuminate\Process\Factory::class),
@@ -613,6 +643,7 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
             $app->make(VisionServiceInterface::class),
             $app->make(LoggerInterface::class),
             storage_path('app/messenger_tmp'),
+            $app->make(NativeImageIntake::class),
         ));
 
         $this->app->singleton(TerminalServiceInterface::class, TerminalService::class);
@@ -646,6 +677,8 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
                 $app->make(LoggerInterface::class),
             );
         });
+
+        $this->app->bind(CodeServiceInterface::class, CodeService::class);
 
         $this->app->singleton(LspServiceInterface::class, LspService::class);
 
@@ -690,6 +723,8 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
 
         $this->app->singleton(WakeScheduleServiceInterface::class, WakeScheduleService::class);
 
+        $this->app->bind(PluginConsoleServiceInterface::class, PluginConsoleService::class);
+
     }
 
     /**
@@ -704,28 +739,28 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
      */
     protected function registerPlugins(PluginRegistryInterface $registry, $app): void
     {
+        $logger = $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null;
 
-        // built-in + composer packages
-        $allPlugins = $this->getAllAvailablePlugins();
-
-        foreach ($allPlugins as $pluginClass) {
+        foreach ($this->getAllAvailablePlugins() as $pluginClass) {
             try {
-                $plugin = $app->make($pluginClass);
+                $plugin   = $app->make($pluginClass);
+                $existing = $registry->allRegistered()[$plugin->getName()] ?? null;
+
+                if ($existing !== null && get_class($existing) !== $pluginClass) {
+                    $logger?->warning("Plugin '{$plugin->getName()}' ({$pluginClass}) overrides " . get_class($existing));
+                }
+
                 $registry->register($plugin);
             } catch (\Throwable $e) {
-                if ($app->bound(LoggerInterface::class)) {
-                    $logger = $app->make(LoggerInterface::class);
-                    $logger->error("Failed to register plugin {$pluginClass}: " . $e->getMessage());
-                }
+                $logger?->error("Failed to register plugin {$pluginClass}: " . $e->getMessage());
             }
         }
 
-        $mood = $registry->get('mood');
+        $mood  = $registry->get('mood');
         $heart = $registry->get('heart');
         if ($mood instanceof MoodInfluencerInterface && $heart instanceof HeartPlugin) {
             $heart->setMoodInfluencer($mood);
         }
-
     }
 
     /**
@@ -735,12 +770,45 @@ $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::cl
      */
     protected function getAllAvailablePlugins(): array
     {
-        $plugins = $this->getBuiltInPlugins();
+        $plugins = array_merge(
+            $this->getBuiltInPlugins(),
+            $this->discoverComposerPlugins(),
+            $this->discoverLocalPlugins(),
+        );
+        return $this->filterAvailablePlugins(array_values(array_unique($plugins)));
+    }
 
-        $composerPlugins = $this->discoverComposerPlugins();
-        $plugins = array_merge($plugins, $composerPlugins);
+    /**
+     * User-local plugins from app/Services/Agent/Plugins/Local (git-ignored).
+     * Only *Plugin.php files are treated as plugins; anything else
+     * (subfolders, helpers) is just autoloadable support code.
+     */
+    protected function discoverLocalPlugins(): array
+    {
+        $dir = app_path('Services/Agent/Plugins/Local');
+        if (!is_dir($dir)) {
+            return [];
+        }
 
-        return $this->filterAvailablePlugins($plugins);
+        $found = [];
+        foreach (glob($dir . '/*Plugin.php') ?: [] as $file) {
+            $class = 'App\\Services\\Agent\\Plugins\\Local\\' . basename($file, '.php');
+
+            try {
+                if (!class_exists($class)) {
+                    continue;
+                }
+                $ref = new \ReflectionClass($class);
+                if ($ref->isInstantiable() && $ref->implementsInterface(CommandPluginInterface::class)) {
+                    $found[] = $class;
+                }
+            } catch (\Throwable $e) {
+                // syntax error in a local plugin must not take the whole app down
+                logger()->error("Local plugin {$class} skipped: " . $e->getMessage());
+            }
+        }
+
+        return $found;
     }
 
     /**

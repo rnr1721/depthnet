@@ -2,12 +2,14 @@
 
 namespace App\Services\Agent\Capabilities\Vision;
 
+use App\Contracts\Agent\Capabilities\NativeVisionProviderInterface;
 use App\Contracts\Agent\Capabilities\VisionProviderInterface;
 use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Models\AiPreset;
 use App\Models\PresetCapabilityConfig;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
 use App\Services\Agent\Capabilities\Vision\DTO\VisionResult;
+use App\Services\Agent\Capabilities\Vision\Drivers\NativeVisionProvider;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -23,6 +25,10 @@ use Psr\Log\LoggerInterface;
  *
  * Normalization happens here, so all entry points share resizing/format/quality.
  * No caching.
+ *
+ * Native driver: describeResult() works as for any driver (the preset's own
+ * model describes). isNative()/nativeProvider() let callers that can pass an
+ * image straight to the model do so instead; normalize() prepares it.
  */
 class VisionService implements VisionServiceInterface
 {
@@ -86,6 +92,30 @@ class VisionService implements VisionServiceInterface
     {
         $config = $this->activeConfig($preset);
         return $config !== null && (bool) ($config->config['send_to_pool'] ?? false);
+    }
+
+    public function isNative(AiPreset $preset): bool
+    {
+        // Cheap check on the stored driver first — no provider instantiation for
+        // the common (non-native) case.
+        $config = $this->activeConfig($preset);
+        if ($config === null || $config->driver !== NativeVisionProvider::DRIVER) {
+            return false;
+        }
+
+        return $this->nativeProvider($preset) !== null;
+    }
+
+    public function nativeProvider(AiPreset $preset): ?NativeVisionProviderInterface
+    {
+        $provider = $this->resolveProvider($preset);
+
+        return $provider instanceof NativeVisionProviderInterface ? $provider : null;
+    }
+
+    public function normalize(ImageData $image, AiPreset $preset): ImageData
+    {
+        return $this->normalizer->normalize($image, $this->normalizationOptions($preset));
     }
 
     // -------------------------------------------------------------------------

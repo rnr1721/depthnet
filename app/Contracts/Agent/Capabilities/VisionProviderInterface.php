@@ -8,8 +8,10 @@ use App\Services\Agent\Capabilities\Vision\DTO\VisionResult;
 /**
  * Contract for vision capability providers.
  *
- * Providers make their own narrow HTTP call — one image + one optional question
- * in, one description out — independent of the chat engines.
+ * Providers make their own narrow call — one image + one optional question in,
+ * one description out. External drivers (claude, novita) are independent of the
+ * chat engines; the native driver (NativeVisionProviderInterface) describes via
+ * the preset's own engine and additionally lets images reach that engine as-is.
  */
 interface VisionProviderInterface extends CapabilityProviderInterface
 {

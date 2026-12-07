@@ -1571,4 +1571,7 @@ return [
         ],
     ],
 
+    'console' => [
+        'time_limit' => env('AI_CONSOLE_TIME_LIMIT', 180), // seconds per request
+    ],
 ];

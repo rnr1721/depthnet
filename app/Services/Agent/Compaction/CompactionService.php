@@ -13,6 +13,8 @@ use App\Contracts\Agent\Plugins\PluginMetadataServiceInterface;
 use App\Contracts\Agent\ShortcodeManagerServiceInterface;
 use App\Models\AiPreset;
 use App\Models\Message;
+use App\Services\Agent\Capabilities\Vision\ImageTrace;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\DTO\ModelRequestDTO;
 use Psr\Log\LoggerInterface;
 
@@ -215,7 +217,16 @@ class CompactionService implements CompactionServiceInterface
 
             $conversationText = $foldable
                 ->filter(fn ($m) => in_array($m->role, ['user', 'assistant', 'thinking', 'command'], true))
-                ->map(fn ($m) => strtoupper($m->role) . ': ' . mb_substr((string) $m->content, 0, 2000))
+                // Images become their trace (name + cached description, if any):
+                // the compressor is text-only, and the marker alone says nothing.
+                ->map(fn ($m) => strtoupper($m->role) . ': ' . mb_substr(
+                    ImageTrace::withTraces(
+                        (string) $m->content,
+                        VisionImageStore::refsFromMetadata($m->metadata)
+                    ),
+                    0,
+                    2000
+                ))
                 ->implode("\n");
 
             if (trim($conversationText) === '') {

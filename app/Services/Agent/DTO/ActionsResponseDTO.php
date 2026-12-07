@@ -27,6 +27,7 @@ use App\Contracts\Agent\AiActionsResponseInterface;
  *                     (lazy-skills; e.g. "3 7"). Empty when none. The handler splits
  *                     and drives SkillLoadService::load().
  *   skillUnload     — space-joined skill numbers the model asked to UNLOAD this cycle.
+ *   images          — native-vision image references returned by tools this cycle.
  */
 class ActionsResponseDTO implements AiActionsResponseInterface
 {
@@ -45,6 +46,7 @@ class ActionsResponseDTO implements AiActionsResponseInterface
         private readonly bool $plannerCommitted = false,
         private readonly string $skillLoad = '',
         private readonly string $skillUnload = '',
+        private readonly array $images = [],
     ) {
     }
 
@@ -71,6 +73,7 @@ class ActionsResponseDTO implements AiActionsResponseInterface
             $this->plannerCommitted,
             $this->skillLoad,
             $this->skillUnload,
+            $this->images,
         );
     }
 
@@ -228,5 +231,15 @@ class ActionsResponseDTO implements AiActionsResponseInterface
     public function skillUnload(): string
     {
         return $this->skillUnload;
+    }
+
+    /**
+     * Native-vision image references returned by tools this cycle.
+     *
+     * @return array<int, array>
+     */
+    public function getImages(): array
+    {
+        return $this->images;
     }
 }

@@ -12,6 +12,7 @@ use App\Contracts\Chat\InputPoolServiceInterface;
 use App\Contracts\Settings\OptionsServiceInterface;
 use App\Models\Message;
 use App\Models\User;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use Illuminate\Database\Eloquent\Collection;
 
 /**
@@ -31,6 +32,7 @@ class ChatService implements ChatServiceInterface
         protected ChatStatusServiceInterface $chatStatusService,
         protected InputPoolServiceInterface $inputPoolService,
         protected Message $messageModel,
+        protected VisionImageStore $visionImages,
     ) {
     }
 
@@ -172,8 +174,13 @@ class ChatService implements ChatServiceInterface
     /**
      * @inheritDoc
      */
-    public function sendUserMessage(User $user, int $presetId, string $content, bool $dispatch = false): Message
-    {
+    public function sendUserMessage(
+        User $user,
+        int $presetId,
+        string $content,
+        bool $dispatch = false,
+        array $metadata = [],
+    ): Message {
         $messageFromUserLabel = $this->optionsService->get('model_message_from_user', 'message_from_user');
 
         $preset = $this->presetRegistry->getPreset($presetId);
@@ -198,7 +205,14 @@ class ChatService implements ChatServiceInterface
             $formattedContent = "$messageFromUserLabel {$user->name}:\n$content";
         }
 
-        return $this->createMessage($user, $presetId, $formattedContent);
+        return $this->createMessage(
+            $user,
+            $presetId,
+            $formattedContent,
+            Message::SOURCE_WEB,
+            Message::KIND_INPUT,
+            $metadata
+        );
     }
 
     /**
@@ -256,6 +270,8 @@ class ChatService implements ChatServiceInterface
      * @param string $content
      * @param string $source   Origin marker for the message (web by default).
      * @param string $kind     Episode marker — a human/API dispatch is input by default.
+     * @param array  $extraMetadata Written together with the row (before the job
+     *                              starts). source/kind always win over it.
      * @return Message
      */
     protected function createMessage(
@@ -263,7 +279,8 @@ class ChatService implements ChatServiceInterface
         int $presetId,
         string $content,
         string $source = Message::SOURCE_WEB,
-        string $kind = Message::KIND_INPUT
+        string $kind = Message::KIND_INPUT,
+        array $extraMetadata = []
     ): Message {
         $finalContent = null;
         if ($this->optionsService->get('user_can_run_commands', false)) {
@@ -276,7 +293,7 @@ class ChatService implements ChatServiceInterface
             'from_user_id'       => $user->id,
             'preset_id'          => $presetId,
             'is_visible_to_user' => true,
-            'metadata'           => ['source' => $source, 'kind' => $kind],
+            'metadata'           => array_merge($extraMetadata, ['source' => $source, 'kind' => $kind]),
         ]);
 
         $isActive = $this->chatStatusService->getPresetStatus($presetId);
@@ -327,6 +344,10 @@ class ChatService implements ChatServiceInterface
     public function clearHistory(int $presetId): void
     {
         $this->messageModel->forPreset($presetId)->delete();
+
+        // Images shown to a native-vision model belong to the history: a bulk
+        // delete fires no model events, so the files are dropped explicitly.
+        $this->visionImages->deletePreset($presetId);
     }
 
     /**
@@ -356,7 +377,16 @@ class ChatService implements ChatServiceInterface
             return false;
         }
 
-        return $message->delete();
+        $refs     = VisionImageStore::refsFromMetadata($message->metadata);
+        $presetId = (int) $message->preset_id;
+
+        $deleted = (bool) $message->delete();
+
+        if ($deleted && !empty($refs)) {
+            $this->visionImages->deleteRefs($presetId, $refs);
+        }
+
+        return $deleted;
     }
 
     /**
@@ -376,6 +406,7 @@ class ChatService implements ChatServiceInterface
     public function clearAllHistory(): void
     {
         $this->messageModel->truncate();
+        $this->visionImages->deleteAll();
     }
 
     /**

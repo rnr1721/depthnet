@@ -13,6 +13,7 @@ use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
 use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
 use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Psr\Log\LoggerInterface;
 
@@ -48,6 +49,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         protected BrowserServiceFactory $serviceFactory,
         protected VisionServiceInterface $vision,
         protected HttpFactory $http,
+        protected NativeImageIntake $nativeImages,
     ) {
     }
 
@@ -577,6 +579,15 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
             // Normalization (resize/format/quality) happens inside VisionService.
             $image  = ImageData::fromBinary($bytes, $mime, 'browser:image');
+
+            // Native vision: keep the picture for the model to look at itself.
+            $ref = $this->nativeImages->capture($image, $this->imageNameFromUrl($url), $preset);
+            if ($ref !== null) {
+                $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, [$ref]);
+
+                return "👁 Image opened — attached to your next input as \"{$ref['name']}\".";
+            }
+
             $vision = $this->vision->describeResult($image, null, $preset);
 
             return $vision->success
@@ -587,6 +598,19 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             $this->logger->warning('Browser image vision failed: ' . $e->getMessage());
             return '👁 Vision: image analysis failed.';
         }
+    }
+
+    /**
+     * Label for a natively attached image: the file name from the URL path.
+     * Path only — query strings may carry tokens and the name reaches the
+     * model's context and the chat UI.
+     */
+    private function imageNameFromUrl(string $url): string
+    {
+        $path = (string) (parse_url($url, PHP_URL_PATH) ?? '');
+        $name = basename($path);
+
+        return $name !== '' && $name !== '/' ? $name : 'browser-image';
     }
 
     // ── Internal helpers ─────────────────────────────────────────────────────
@@ -647,15 +671,6 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             '  browser back',
             '  browser close',
         ]));
-    }
-
-    /**
-     * Browser session lives outside the model. Without procedural continuity
-     * the agent forgets which page it's on and what it already did.
-     */
-    public function needsLongContext(): bool
-    {
-        return true;
     }
 
 }

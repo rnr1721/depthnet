@@ -4,6 +4,7 @@ namespace App\Services\Agent\Capabilities;
 
 use App\Contracts\Agent\Capabilities\CapabilityProviderInterface;
 use App\Contracts\Agent\Capabilities\CapabilityRegistryInterface;
+use App\Contracts\Agent\Capabilities\PresetBoundProviderInterface;
 use App\Models\AiPreset;
 use App\Models\PresetCapabilityConfig;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -80,7 +81,15 @@ abstract class AbstractCapabilityRegistry implements CapabilityRegistryInterface
             ));
         }
 
-        return $this->makeFromConfig($config);
+        $provider = $this->makeFromConfig($config);
+
+        // Providers that depend on the preset itself (native vision uses the
+        // preset's own engine) get it bound here. Config alone isn't enough.
+        if ($provider instanceof PresetBoundProviderInterface) {
+            $provider = $provider->forPreset($preset);
+        }
+
+        return $provider;
     }
 
     public function makeFromConfig(PresetCapabilityConfig $config): CapabilityProviderInterface

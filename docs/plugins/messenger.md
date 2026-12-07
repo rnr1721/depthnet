@@ -1,6 +1,6 @@
 # Messenger Plugin
 
-The Messenger plugin lets the agent act through the preset's messenger account: read chats, send messages, browse dialogs and contacts, search history, and hear voice messages or see photos.
+The Messenger plugin lets the agent act through the preset's messenger account: read chats, send messages, browse dialogs and contacts, search history, hear voice messages and see photos.
 
 The account itself — credentials, login, session, incoming-message delivery — lives in the [Messenger capability](../capabilities/messenger.md). Configure and log in there first; this plugin only uses that account.
 
@@ -57,7 +57,7 @@ A target is `@username`, a numeric id, or a phone number. Group and channel ids 
 | `[messenger search]@groupname keyword[/messenger]` | Search messages in a chat |
 | `[messenger info]@username[/messenger]` | Info about a user, group or channel |
 | `[messenger mark_read]@username[/messenger]` | Mark a chat as read |
-| `[messenger media]@username 4215[/messenger]` | Transcribe a voice message / describe a photo |
+| `[messenger media]@username 4215[/messenger]` | Transcribe a voice message / see or describe a photo |
 | `[messenger me][/messenger]` | The account the agent operates as |
 
 In `tool_calls` mode the same operations are exposed as one `messenger` tool with a `method` enum.
@@ -72,18 +72,29 @@ In `tool_calls` mode the same operations are exposed as one `messenger` tool wit
 To hear a voice message or see a photo: [messenger media]@alena_p <#id>[/messenger]
 ```
 
-`media` downloads the file, runs it through the preset's capabilities and returns text:
+`media` downloads the file and runs it through the preset's capabilities:
 
 - **voice** → **STT** → `transcript: …`
-- **photo** → **Vision** → `image description: …`
+- **photo**, described vision driver → **Vision** → `image description: …`
+- **photo**, **Native** vision driver → the agent sees the photo itself with its next
+  input; the command result says `attached to your next input as "…"`
 
-An optional question after the id goes to Vision:
+An optional question after the id goes along with the photo — to the vision model,
+or, with Native, to the agent itself:
 
 ```
 [messenger media]@alena_p 4217 what is the total on this receipt?[/messenger]
 ```
 
-The file is deleted right after interpretation; the model never receives raw media. If the preset has no suitable provider, `media` says so instead of guessing.
+The downloaded file is deleted right after. With Native, the photo is first copied
+into vision storage and follows the usual aging (see
+[Vision](../capabilities/vision.md#how-native-vision-works)). If the preset has no
+suitable provider, `media` says so instead of guessing.
+
+Incoming photos (capability → Incoming messages) behave the same way: described into
+the inbound message, or — with Native and history routing — attached to it, so the
+agent sees the photo as part of the message. Photos routed to the input pool are
+always described (the pool holds text).
 
 ## Errors the agent sees
 

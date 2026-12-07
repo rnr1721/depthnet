@@ -24,9 +24,10 @@ interface ChatFileAttachmentServiceInterface
      *
      * @param  UploadedFile[]  $uploads
      * @param AiPreset $preset
+     * @param bool $allowNative
      * @return array{annotation: string|null, file_ids: int[], files: array}
      */
-    public function process(array $uploads, AiPreset $preset): array;
+    public function process(array $uploads, AiPreset $preset, bool $allowNative = true): array;
 
     /**
      * Describe images for the "show in chat" path — runs vision WITHOUT storing
@@ -38,7 +39,9 @@ interface ChatFileAttachmentServiceInterface
      * the controller routes them to process() instead.
      *
      * @param  UploadedFile[]  $imageUploads
+     * @param AiPreset $preset
+     * @param bool $allowNative
      * @return array{annotation: string|null, photos: array}
      */
-    public function describeForChat(array $imageUploads, AiPreset $preset): array;
+    public function describeForChat(array $imageUploads, AiPreset $preset, bool $allowNative = true): array;
 }

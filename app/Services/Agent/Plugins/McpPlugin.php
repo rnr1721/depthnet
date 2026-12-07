@@ -12,6 +12,7 @@ use App\Contracts\Chat\InputPoolServiceInterface;
 use App\Exceptions\PluginUserException;
 use App\Models\McpServer;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use App\Services\Agent\Mcp\Exceptions\McpToolErrorException;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Support\CommandHint;
@@ -64,6 +65,7 @@ class McpPlugin implements CommandPluginInterface
         protected LoggerInterface $logger,
         protected PlaceholderServiceInterface $placeholderService,
         protected ShortcodeScopeResolverServiceInterface $shortcodeScopeResolver,
+        protected NativeImageIntake $nativeImages,
     ) {
     }
 
@@ -787,7 +789,10 @@ class McpPlugin implements CommandPluginInterface
      * Render MCP content blocks to a text result, resolving image blocks via vision.
      *
      * text     → kept; pretty-printed JSON is compacted (same data, fewer tokens)
-     * image    → VisionService::describe() → description text
+     * image    → native vision (driver "native", no send_to_pool):
+     *            stored, reference reported via execution meta, the model sees
+     *            the image itself with its next input; short notice inline
+     *          → otherwise VisionService::describe() → description text
      *            ├─ send_to_pool ON + pool ON → pushed to InputPoolService,
      *            │                              inline result gets a short notice
      *            └─ else                       → description inlined in the result
@@ -804,6 +809,7 @@ class McpPlugin implements CommandPluginInterface
         PluginExecutionContext $context,
     ): string {
         $parts      = [];
+        $nativeRefs = [];
         $sendToPool = $this->visionService->shouldSendToPool($context->preset)
             && $this->inputPool->isEnabled($context->preset);
 
@@ -829,6 +835,22 @@ class McpPlugin implements CommandPluginInterface
                         mimeType:    $mime,
                         sourceLabel: "mcp:{$server->getKey()}:{$toolName}",
                     );
+
+                    // Native vision: the model sees the image itself (attached to
+                    // its next input). The pool route stays text: pool items are
+                    // plain strings, so send_to_pool keeps describing as before.
+                    if (!$sendToPool) {
+                        $ref = $this->nativeImages->capture(
+                            $image,
+                            "{$server->getKey()}-{$toolName}",
+                            $context->preset
+                        );
+                        if ($ref !== null) {
+                            $nativeRefs[] = $ref;
+                            $parts[] = "[📷 image from {$toolName} — attached to your next input as \"{$ref['name']}\"]";
+                            break;
+                        }
+                    }
 
                     $result = $this->visionService->describeResult($image, null, $context->preset);
 
@@ -860,6 +882,10 @@ class McpPlugin implements CommandPluginInterface
                     $parts[] = json_encode($block, JSON_UNESCAPED_UNICODE);
                     break;
             }
+        }
+
+        if (!empty($nativeRefs)) {
+            $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, $nativeRefs);
         }
 
         $result = implode("\n", array_filter($parts, fn ($p) => $p !== ''));

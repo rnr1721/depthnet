@@ -130,4 +130,14 @@ interface AiActionsResponseInterface
      */
     public function skillUnload(): string;
 
+    /**
+     * Native-vision image references produced by tools this cycle (MCP,
+     * browser…). AgentActionsHandler stores them on the cycle's agent row;
+     * NativeImageContextPreparer shows them to the model with the next user
+     * turn. Empty when no tool returned an image or vision is not native.
+     *
+     * @return array<int, array>
+     */
+    public function getImages(): array;
+
 }

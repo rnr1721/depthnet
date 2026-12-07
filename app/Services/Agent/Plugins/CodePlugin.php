@@ -2,11 +2,13 @@
 
 namespace App\Services\Agent\Plugins;
 
+use App\Contracts\Agent\Code\CodeServiceInterface;
 use App\Contracts\Agent\Code\LspServiceInterface;
 use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\Plugins\PluginMetadataServiceInterface;
 use App\Contracts\Agent\PresetSandboxServiceInterface;
-use App\Contracts\Sandbox\SandboxManagerInterface;
+use App\Services\Agent\Code\DTO\EditResult;
+use App\Services\Agent\Code\EditRequestParser;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
@@ -26,6 +28,10 @@ use Psr\Log\LoggerInterface;
  *
  * Requires a sandbox assigned to the preset.
  * All paths are relative to sandbox-user home (~/).
+ *
+ * This class is the DepthNet protocol layer only: instructions, tool schema,
+ * parsing the agent's text (EditRequestParser) and formatting answers.
+ * Filesystem work lives in CodeServiceInterface, LSP in LspServiceInterface.
  */
 class CodePlugin implements CommandPluginInterface
 {
@@ -35,7 +41,8 @@ class CodePlugin implements CommandPluginInterface
 
     public function __construct(
         protected PresetSandboxServiceInterface $presetSandboxService,
-        protected SandboxManagerInterface $sandboxManager,
+        protected CodeServiceInterface $codeService,
+        protected EditRequestParser $parser,
         protected LspServiceInterface $lspService,
         protected PluginMetadataServiceInterface $pluginMetadata,
         protected LoggerInterface $logger,
@@ -288,20 +295,12 @@ class CodePlugin implements CommandPluginInterface
      */
     public function tree(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            $path  = $this->normalizePath($content, $context) ?: '.';
+            $depth = (int) $context->get('max_tree_depth', 4);
 
-        $path = $this->normalizePath($content, $context) ?: '.';
-        $depth = (int) $context->get('max_tree_depth', 4);
-
-        $cmd = sprintf(
-            'find %s -maxdepth %d | sort | sed "s|[^/]*/|  |g"',
-            escapeshellarg($path),
-            $depth
-        );
-
-        return $this->exec($context, $cmd, "Tree: {$path}");
+            return "[Tree: {$path}]\n" . $this->codeService->tree($sandboxId, $user, $path, $depth);
+        });
     }
 
     /**
@@ -309,23 +308,14 @@ class CodePlugin implements CommandPluginInterface
      */
     public function info(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            $path = $this->normalizePath($content, $context);
+            if (!$path) {
+                return 'Error: path required.';
+            }
 
-        $path = $this->normalizePath($content, $context);
-        if (!$path) {
-            return 'Error: path required.';
-        }
-
-        $cmd = sprintf(
-            'stat %s 2>&1 && echo "---" && (file %s 2>/dev/null || true) && echo "---" && (wc -l %s 2>/dev/null || true)',
-            escapeshellarg($path),
-            escapeshellarg($path),
-            escapeshellarg($path),
-        );
-
-        return $this->exec($context, $cmd, "Info: {$path}");
+            return "[Info: {$path}]\n" . $this->codeService->info($sandboxId, $user, $path);
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -339,72 +329,50 @@ class CodePlugin implements CommandPluginInterface
      */
     public function read(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            [$rawPath, $modifier] = $this->splitModifier($content);
+            $path = $this->normalizePath($rawPath, $context);
 
-        $content = $this->normalizePath($content, $context);
-        [$path, $modifier] = $this->splitModifier($content);
+            if (!$path) {
+                return 'Error: path required.';
+            }
 
-        if (!$path) {
-            return 'Error: path required.';
-        }
+            if ($this->codeService->pathType($sandboxId, $user, $path) !== 'FILE') {
+                return "Error: file not found: {$path}";
+            }
 
-        if ($this->pathType($context, $path) !== 'FILE') {
-            return "Error: file not found: {$path}";
-        }
+            $maxLines = (int) $context->get('max_read_lines', 500);
 
-        $maxLines = (int) $context->get('max_read_lines', 500);
+            if ($modifier && str_starts_with($modifier, 'lines:')) {
+                [$from, $to] = array_map('intval', explode('-', substr($modifier, 6), 2) + [1 => 0]);
+                $from = max(1, $from);
+                $to   = $to < $from ? $from + $maxLines - 1 : min($to, $from + $maxLines - 1);
 
-        if ($modifier && str_starts_with($modifier, 'lines:')) {
-            // lines:N-M
-            $range = substr($modifier, 6);
-            [$from, $to] = array_map('intval', explode('-', $range, 2));
-            $to = min($to, $from + $maxLines - 1);
-            $cmd = sprintf('sed -n "%d,%dp" %s 2>&1', $from, $to, escapeshellarg($path));
-            return $this->exec($context, $cmd, "{$path} lines {$from}-{$to}");
-        }
+                return "[{$path} lines {$from}-{$to}]\n"
+                    . $this->codeService->readLines($sandboxId, $user, $path, $from, $to);
+            }
 
-        if ($modifier && str_starts_with($modifier, 'around:')) {
-            // around:functionName
-            $symbol  = trim(substr($modifier, 7));
-            $context_lines = (int) $context->get('around_context_lines', 20);
-            // Find line number of first match, then extract context.
-            // grep -F --: a symbol is a literal name, not a regex, and must not be
-            // read as an option if it starts with "-". The not-found message gets
-            // the symbol escaped too — it used to be spliced raw into a
-            // double-quoted echo, so a " broke the command and $(...) executed.
-            $cmd = sprintf(
-                'line=$(grep -n -F -- %s %s 2>/dev/null | head -1 | cut -d: -f1); '
-                . 'if [ -n "$line" ]; then '
-                . 'from=$((line > %d ? line - %d : 1)); '
-                . 'to=$((line + %d)); '
-                . 'echo "Context around line $line:"; '
-                . 'sed -n "${from},${to}p" %s; '
-                . 'else echo %s; fi',
-                escapeshellarg($symbol),
-                escapeshellarg($path),
-                $context_lines,
-                $context_lines,
-                $context_lines,
-                escapeshellarg($path),
-                escapeshellarg("Symbol not found: {$symbol}")
-            );
-            return $this->exec($context, $cmd, "{$path} around:{$symbol}");
-        }
+            if ($modifier && str_starts_with($modifier, 'around:')) {
+                $symbol = trim(substr($modifier, 7));
 
-        // Full file — capped at maxLines
-        $cmd = sprintf('head -n %d %s 2>&1', $maxLines, escapeshellarg($path));
-        $result = $this->exec($context, $cmd, "Read: {$path}");
+                return "[{$path} around:{$symbol}]\n" . $this->codeService->readAround(
+                    $sandboxId,
+                    $user,
+                    $path,
+                    $symbol,
+                    (int) $context->get('around_context_lines', 20)
+                );
+            }
 
-        // Warn if file was truncated
-        $lineCount = $this->execRaw($context, sprintf('wc -l < %s 2>/dev/null', escapeshellarg($path)));
-        $total = (int) trim($lineCount);
-        if ($total > $maxLines) {
-            $result .= "\n\n[Truncated: showing {$maxLines} of {$total} lines. Use lines:N-M to read more.]";
-        }
+            $head   = $this->codeService->readHead($sandboxId, $user, $path, $maxLines);
+            $result = "[Read: {$path}]\n" . $head['text'];
 
-        return $result;
+            if ($head['total'] > $maxLines) {
+                $result .= "\n\n[Truncated: showing {$maxLines} of {$head['total']} lines. Use lines:N-M to read more.]";
+            }
+
+            return $result;
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -417,38 +385,26 @@ class CodePlugin implements CommandPluginInterface
      */
     public function search(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            // The query is NOT a path: only split off the modifier, don't normalize it.
+            [$query, $modifier] = $this->splitModifier(trim($content));
 
-        $content = $this->normalizePath($content, $context);
-        [$query, $modifier] = $this->splitModifier($content);
+            if ($query === '') {
+                return 'Error: search query required.';
+            }
 
-        if (!$query) {
-            return 'Error: search query required.';
-        }
+            $searchPath = '.';
+            if ($modifier && str_starts_with($modifier, 'path:')) {
+                $searchPath = $this->normalizePath(trim(substr($modifier, 5)), $context) ?: '.';
+            }
 
-        $searchPath = '.';
-        if ($modifier && str_starts_with($modifier, 'path:')) {
-            $searchPath = trim(substr($modifier, 5));
-        }
+            if ($this->codeService->pathType($sandboxId, $user, $searchPath) === 'NO') {
+                return "Error: path not found: {$searchPath}";
+            }
 
-        if ($this->pathType($context, $searchPath) === 'NO') {
-            return "Error: path not found: {$searchPath}";
-        }
-
-        // grep: recursive, with line numbers, binary files skipped
-        $cmd = sprintf(
-            'tmp=$(mktemp) && ' .
-            // "--" so a query starting with "-" is searched for, not read as an option
-            'grep -rn --binary-files=without-match -- %s %s 2>/dev/null | tee "$tmp" | head -50; ' .
-            'echo "---"; echo "Total matches: $(wc -l < "$tmp")"; ' .
-            'rm -f "$tmp"',
-            escapeshellarg($query),
-            escapeshellarg($searchPath),
-        );
-
-        return $this->exec($context, $cmd, "Search: \"{$query}\" in {$searchPath}");
+            return "[Search: \"{$query}\" in {$searchPath}]\n"
+                . $this->codeService->search($sandboxId, $user, $query, $searchPath);
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -469,10 +425,7 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
-        $workingDir = is_string($root) && $root !== '' ? $root : '/home/sandbox-user';
-
-        $result = $this->lspService->start($sandboxId, $context->get('user', 'sandbox-user'), 10, $workingDir);
+        $result = $this->lspService->start($sandboxId, $this->sandboxUser($context), 10, $this->workspaceRoot($context));
 
         if ($result->success) {
             $this->pluginMetadata->set($context->preset, 'code', 'lsp_language', $result->language);
@@ -496,7 +449,7 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->lspService->stop($sandboxId, $context->get('user', 'sandbox-user'), 5);
+        $this->lspService->stop($sandboxId, $this->sandboxUser($context), 5);
         $this->pluginMetadata->remove($context->preset, 'code', 'lsp_language');
         $this->pluginMetadata->remove($context->preset, 'code', 'lsp_pid');
 
@@ -517,7 +470,7 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $status = $this->lspService->status($sandboxId, $context->get('user', 'sandbox-user'), 5);
+        $status = $this->lspService->status($sandboxId, $this->sandboxUser($context), 5);
 
         return $status->running
             ? "LSP server: running (language: {$status->language}, PID: {$status->pid})"
@@ -532,37 +485,20 @@ class CodePlugin implements CommandPluginInterface
      */
     public function references(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withLsp($content, $context, function (string $sandboxId, string $user, string $file, string $symbol) {
+            $locations = $this->lspService->references($sandboxId, $file, $symbol, $user, 10);
 
-        $sandboxId = $this->resolvesSandboxId($context);
-        if (!$sandboxId) {
-            return 'Error: No running sandbox assigned.';
-        }
+            if (empty($locations)) {
+                return "No references found for '{$symbol}'.";
+            }
 
-        $this->ensureLspRunning($sandboxId, $context);
+            $lines = ["References to '{$symbol}' (" . count($locations) . " found):"];
+            foreach ($locations as $i => $loc) {
+                $lines[] = "  [{$i}] {$loc->position()}";
+            }
 
-        [$file, $symbol] = $this->splitModifier($content);
-        $file = $this->normalizePath($file, $context);
-        $symbol = $this->normalizeSymbol($symbol);
-
-        if (!$file || !$symbol) {
-            return 'Error: Format: "file | symbol".';
-        }
-
-        $locations = $this->lspService->references($sandboxId, $file, $symbol, $context->get('user', 'sandbox-user'), 10);
-
-        if (empty($locations)) {
-            return "No references found for '{$symbol}'.";
-        }
-
-        $lines = ["References to '{$symbol}' (" . count($locations) . " found):"];
-        foreach ($locations as $i => $loc) {
-            $lines[] = "  [{$i}] {$loc->position()}";
-        }
-
-        return implode("\n", $lines);
+            return implode("\n", $lines);
+        });
     }
 
     /**
@@ -570,30 +506,13 @@ class CodePlugin implements CommandPluginInterface
      */
     public function definition(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withLsp($content, $context, function (string $sandboxId, string $user, string $file, string $symbol) {
+            $location = $this->lspService->definition($sandboxId, $file, $symbol, $user, 10);
 
-        $sandboxId = $this->resolvesSandboxId($context);
-        if (!$sandboxId) {
-            return 'Error: No running sandbox assigned.';
-        }
-
-        $this->ensureLspRunning($sandboxId, $context);
-
-        [$file, $symbol] = $this->splitModifier($content);
-        $file = $this->normalizePath($file, $context);
-        $symbol = $this->normalizeSymbol($symbol);
-
-        if (!$file || !$symbol) {
-            return 'Error: Format: "file | symbol".';
-        }
-
-        $location = $this->lspService->definition($sandboxId, $file, $symbol, $context->get('user', 'sandbox-user'), 10);
-
-        return $location
-            ? "Definition of '{$symbol}':\n  → {$location->position()}"
-            : "Definition not found for '{$symbol}'.";
+            return $location
+                ? "Definition of '{$symbol}':\n  → {$location->position()}"
+                : "Definition not found for '{$symbol}'.";
+        });
     }
 
     /**
@@ -601,28 +520,9 @@ class CodePlugin implements CommandPluginInterface
      */
     public function hover(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
-
-        $sandboxId = $this->resolvesSandboxId($context);
-        if (!$sandboxId) {
-            return 'Error: No running sandbox assigned.';
-        }
-
-        $this->ensureLspRunning($sandboxId, $context);
-
-        [$file, $symbol] = $this->splitModifier($content);
-        $file = $this->normalizePath($file, $context);
-        $symbol = $this->normalizeSymbol($symbol);
-
-        if (!$file || !$symbol) {
-            return 'Error: Format: "file | symbol".';
-        }
-
-        $result = $this->lspService->hover($sandboxId, $file, $symbol, $context->get('user', 'sandbox-user'), 10);
-
-        return $result ?: 'No hover information available.';
+        return $this->withLsp($content, $context, function (string $sandboxId, string $user, string $file, string $symbol) {
+            return $this->lspService->hover($sandboxId, $file, $symbol, $user, 10) ?: 'No hover information available.';
+        });
     }
 
     /**
@@ -641,9 +541,8 @@ class CodePlugin implements CommandPluginInterface
 
         $this->ensureLspRunning($sandboxId, $context);
 
-        $path = $this->normalizePath($content, $context) ?: '.';
-
-        $locations = $this->lspService->symbols($sandboxId, $path, $context->get('user', 'sandbox-user'), 10);
+        $path      = $this->normalizePath($content, $context) ?: '.';
+        $locations = $this->lspService->symbols($sandboxId, $path, $this->sandboxUser($context), 10);
 
         if (empty($locations)) {
             return "No symbols found in {$path}.";
@@ -673,9 +572,8 @@ class CodePlugin implements CommandPluginInterface
 
         $this->ensureLspRunning($sandboxId, $context);
 
-        $path = $this->normalizePath($content, $context) ?: '.';
-
-        $diagnostics = $this->lspService->diagnostics($sandboxId, $path, $context->get('user', 'sandbox-user'), 10);
+        $path        = $this->normalizePath($content, $context) ?: '.';
+        $diagnostics = $this->lspService->diagnostics($sandboxId, $path, $this->sandboxUser($context), 10);
 
         if (empty($diagnostics)) {
             return "No diagnostics issues found. ✅";
@@ -690,23 +588,50 @@ class CodePlugin implements CommandPluginInterface
     }
 
     /**
-     * Auto-start LSP if not running and auto_start config is enabled.
+     * Auto-start LSP if not running.
      */
     private function ensureLspRunning(string $sandboxId, PluginExecutionContext $context): void
     {
-        if ($this->lspService->isRunning($sandboxId, $context->get('user', 'sandbox-user'), 5)) {
+        $user = $this->sandboxUser($context);
+
+        if ($this->lspService->isRunning($sandboxId, $user, 5)) {
             return;
         }
 
-        // Получаем workspace_root из метаданных projectmap
-        $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
-        $workingDir = is_string($root) && $root !== '' ? $root : '/home/sandbox-user';
-
-        $result = $this->lspService->start($sandboxId, $context->get('user', 'sandbox-user'), 10, $workingDir);
+        $result = $this->lspService->start($sandboxId, $user, 10, $this->workspaceRoot($context));
 
         if ($result->success) {
             $this->pluginMetadata->set($context->preset, 'code', 'lsp_language', $result->language);
         }
+    }
+
+    /**
+     * Shared prelude for "file | symbol" LSP methods.
+     *
+     * @param callable(string, string, string, string): string $fn
+     */
+    private function withLsp(string $content, PluginExecutionContext $context, callable $fn): string
+    {
+        if (!$context->enabled) {
+            return 'Error: Code plugin is disabled.';
+        }
+
+        $sandboxId = $this->resolvesSandboxId($context);
+        if (!$sandboxId) {
+            return 'Error: No running sandbox assigned.';
+        }
+
+        $this->ensureLspRunning($sandboxId, $context);
+
+        [$file, $symbol] = $this->splitModifier($content);
+        $file   = $this->normalizePath($file, $context);
+        $symbol = $this->normalizeSymbol($symbol);
+
+        if (!$file || !$symbol) {
+            return 'Error: Format: "file | symbol".';
+        }
+
+        return $fn($sandboxId, $this->sandboxUser($context), $file, $symbol);
     }
 
     // -------------------------------------------------------------------------
@@ -722,113 +647,24 @@ class CodePlugin implements CommandPluginInterface
      */
     public function replace(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            $params = $this->parser->parseKeyValue($content);
+            $path   = $this->normalizePath($params['path'] ?? '', $context);
 
-        $params = $this->parseKeyValue($content);
-
-        $path    = $params['path']    ?? null;
-        $path = $this->normalizePath($path, $context);
-
-        $fileSize = (int) trim($this->execRaw($context, sprintf('stat -c%%s %s 2>/dev/null || echo 0', escapeshellarg($path))));
-        if ($fileSize > 1024 * 1024) { // 1MB
-            return "Error: file too large ({$fileSize} bytes). Edit it from the terminal instead (sed, a script).";
-        }
-
-        $search  = $params['search']  ?? null;
-        if ($search === '') {
-            $search = null;
-        }
-        $replace = $params['replace'] ?? null;
-        $limit   = isset($params['limit']) ? (int)$params['limit'] : null;
-        $autoCreate = filter_var($params['create'] ?? false, FILTER_VALIDATE_BOOLEAN);
-
-        if (!$path || $replace === null) {
-            return 'Error: replace requires at least path and replace fields.';
-        }
-
-        $type = $this->pathType($context, $path);
-
-        if ($type === 'DIR') {
-            return "Error: {$path} is a directory, not a file.";
-        }
-
-        if ($type === 'NO') {
-            if ($autoCreate) {
-                return $this->write(sprintf(
-                    "path: %s\ncontent: %s",
-                    $path,
-                    $replace
-                ), $context);
-            } else {
-                return implode("\n", [
-                    "Error: file not found: {$path}",
-                    "To create a new file use the 'write' method with path and content,",
-                    "or use 'edit' method with 'create:true' parameter.",
-                ]);
-            }
-        } else {
-            $current = $this->execRaw($context, sprintf('cat %s 2>&1', escapeshellarg($path)));
-        }
-
-        if ($search === null) {
-            $updated = $replace;
-            $applied = 1;
-            $diff = "(full file overwrite)";
-        } else {
-            if (!str_contains($current, $search)) {
-                return implode("\n", [
-                    "Error: search string not found in {$path}",
-                    "To create or overwrite the file use the 'write' method,",
-                    "or use 'edit' with 'create:true' and no search field.",
-                ]);
+            if (!$path || !array_key_exists('replace', $params)) {
+                return 'Error: replace requires at least path and replace fields.';
             }
 
-            $count = substr_count($current, $search);
-
-            if ($limit === null && $count > 1) {
-                return "Warning: {$count} matches found. Add 'limit: 1' or be more specific.";
-            }
-
-            if ($limit === 1) {
-                $pos = strpos($current, $search);
-                $updated = substr($current, 0, $pos)
-                    . $replace
-                    . substr($current, $pos + strlen($search));
-                $applied = 1;
-            } else {
-                $updated = str_replace($search, $replace, $current);
-                $applied = $count;
-            }
-        }
-
-        if ($current === $updated) {
-            return "No changes (content identical after replace).";
-        }
-
-        $diff = $this->getUnifiedDiff($context, $path, $current, $updated);
-
-        $encoded = base64_encode($updated);
-        $writeCmd = sprintf(
-            'echo %s | base64 -d > %s && echo "OK"',
-            escapeshellarg($encoded),
-            escapeshellarg($path)
-        );
-
-        $result = trim($this->execRaw($context, $writeCmd));
-
-        if ($result === 'OK') {
-
-            return implode("\n", [
-                "Updated {$path}.",
-                "",
-                "Diff:",
-                $diff,
-            ]);
-        }
-
-        return "Error writing file: {$result}";
+            return $this->codeService->replaceInFile(
+                $sandboxId,
+                $user,
+                $path,
+                ($params['search'] ?? '') === '' ? null : $params['search'],
+                $params['replace'],
+                isset($params['limit']) ? (int) $params['limit'] : null,
+                filter_var($params['create'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            )->toText();
+        });
     }
 
     /**
@@ -842,60 +678,13 @@ class CodePlugin implements CommandPluginInterface
      */
     public function patch(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content) {
+            if (trim($content) === '') {
+                return 'Error: patch content is empty.';
+            }
 
-        $diff = trim($content);
-        if (!$diff) {
-            return 'Error: patch content is empty.';
-        }
-
-        $encoded = base64_encode($diff);
-
-        // dry-run
-        $dryRunCmd = sprintf(
-            'tmp=$(mktemp /tmp/patch_XXXX.diff) && ' .
-            'echo %s | base64 -d > "$tmp" && ' .
-            'patch --dry-run -p1 < "$tmp" 2>&1; ' .
-            'rm -f "$tmp"',
-            escapeshellarg($encoded)
-        );
-
-        $dry = $this->execRaw($context, $dryRunCmd);
-
-        if (stripos($dry, 'FAILED') !== false || stripos($dry, 'error') !== false) {
-            return "Patch failed (dry-run):\n{$dry}";
-        }
-
-        // apply
-        $applyCmd = sprintf(
-            'tmp=$(mktemp /tmp/patch_XXXX.diff) && ' .
-
-            // store diff
-            'echo %s | base64 -d > "$tmp" && ' .
-
-            // get files
-            'files=$(grep "^+++ " "$tmp" | sed "s/^+++ b\\///") && ' .
-
-            // save before
-            'for f in $files; do cp "$f" "$f.before" 2>/dev/null || true; done && ' .
-
-            // apply patch
-            'patch -p1 < "$tmp" 2>&1 && ' .
-
-            // diff
-            'echo "--- Diff ---" && ' .
-            'for f in $files; do diff -u "$f.before" "$f" 2>/dev/null || true; done && ' .
-
-            // cleanup
-            'rm -f "$tmp" && for f in $files; do rm -f "$f.before"; done',
-            escapeshellarg($encoded)
-        );
-
-        $result = $this->execRaw($context, $applyCmd);
-
-        return "Patch applied.\n\n{$result}";
+            return $this->codeService->applyPatch($sandboxId, $user, $content)->toText();
+        });
     }
 
     public function edit(string $content, PluginExecutionContext $context): string
@@ -906,74 +695,39 @@ class CodePlugin implements CommandPluginInterface
 
         $trimmed = trim($content);
 
-        // 1. diff
-        if (preg_match('/^--- .+\n\+\+\+ .+\n@@/m', $trimmed)) {
+        if ($this->parser->isUnifiedDiff($trimmed)) {
             return $this->patch($trimmed, $context);
         }
 
-        $params = $this->parseKeyValue($trimmed);
+        $params = $this->parser->parseKeyValue($trimmed);
 
-        if (isset($params['path']) && isset($params['replace'])) {
+        if (isset($params['path']) && array_key_exists('replace', $params)) {
             return $this->replace($trimmed, $context);
         }
 
-        // fallback heuristics
-        $hasDiffMarkers = preg_match('/^[+-]/m', $trimmed) && preg_match('/^@@ /m', $trimmed);
-        $hasKeyValue = preg_match_all('/^(\w+):/m', $trimmed) >= 2;
-
-        if ($hasDiffMarkers && !$hasKeyValue) {
+        if ($this->parser->looksLikeDiff($trimmed)) {
             return $this->patch($trimmed, $context);
         }
 
-        if ($hasKeyValue && isset($params['path'])) {
-            return $this->replace($trimmed, $context);
-        }
-
-        return "Error: Could not parse edit content.";
+        return "Error: Could not parse edit content. Expected \"path: ...\\nsearch: ...\\nreplace: ...\" "
+            . 'or a unified diff (--- a/..., +++ b/..., @@ ... @@).';
     }
 
     public function write(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            $params = $this->parser->parseKeyValue($content);
+            $path   = $this->normalizePath($params['path'] ?? '', $context);
+            $data   = $params['content'] ?? $params['text'] ?? $params['code'] ?? $params['data'] ?? null;
 
-        $params = $this->parseKeyValue($content);
+            if (!$path || $data === null) {
+                return 'Error: write requires path and content.';
+            }
 
-        $path = $params['path'] ?? null;
-        $path = $this->normalizePath($path, $context);
-        $data = $params['content'] ?? $params['text'] ?? $params['code'] ?? $params['data'] ?? null;
+            $result = $this->codeService->writeFile($sandboxId, $user, $path, $data);
 
-        if (!$path || $data === null) {
-            return 'Error: write requires path and content.';
-        }
-
-        $type = $this->pathType($context, $path);
-        if ($type === 'DIR') {
-            return "Error: {$path} is a directory, not a file.";
-        }
-
-        $this->execRaw($context, sprintf(
-            'mkdir -p %s',
-            escapeshellarg(dirname($path))
-        ));
-
-        $encoded = base64_encode($data);
-
-        $cmd = sprintf(
-            'echo %s | base64 -d > %s',
-            escapeshellarg($encoded),
-            escapeshellarg($path)
-        );
-
-        $result = trim($this->execRaw($context, $cmd));
-
-        $fileCheck = $this->pathType($context, $path);
-        if ($fileCheck === 'FILE') {
-            return "Written: {$path}";
-        }
-
-        return "Error writing {$path}: {$result}";
+            return $result->isSuccess() ? "Written: {$path}" : $result->toText();
+        });
     }
 
     /**
@@ -988,134 +742,57 @@ class CodePlugin implements CommandPluginInterface
      */
     public function batch(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->enabled) {
-            return 'Error: Code plugin is disabled.';
-        }
+        return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
+            $operations = $this->parser->parseBatch($content);
 
-        $operations = $this->parseBatchOperations($content);
+            if (empty($operations)) {
+                return "Error: No valid operations found. Format:\n"
+                     . "1. path: file.php | search: old | replace: new\n"
+                     . "2. path: file2.php | search: old | replace: new";
+            }
 
-        if (empty($operations)) {
-            // Double quotes: in single quotes "\n" reached the model as a literal backslash-n.
-            return "Error: No valid operations found. Format:\n"
-                 . "1. path: file.php | search: old | replace: new\n"
-                 . "2. path: file2.php | search: old | replace: new";
-        }
+            $results    = [];
+            $hasErrors  = false;
+            $totalFiles = count($operations);
 
-        $results = [];
-        $hasErrors = false;
-        $totalFiles = count($operations);
+            foreach ($operations as $op) {
+                $path  = $this->normalizePath($op['path'], $context);
+                $label = "[{$op['index']}/{$totalFiles}] {$path}";
 
-        foreach ($operations as $i => $op) {
-            $label = "[{$op['index']}/{$totalFiles}] {$op['path']}";
-
-            try {
-                // Checking for the existence of the file
-                $type = $this->pathType($context, $op['path']);
-
-                if ($type === 'NO') {
-                    if ($op['create'] ?? false) {
-                        $writeResult = $this->write(
-                            "path: {$op['path']}\ncontent: {$op['replace']}",
-                            $context
-                        );
-                        $results[] = "{$label} — CREATED";
-                    } else {
-                        $results[] = "{$label} — SKIPPED: file not found (use create:true to create)";
-                        $hasErrors = true;
-                    }
-                    continue;
-                }
-
-                if ($type === 'DIR') {
-                    $results[] = "{$label} — SKIPPED: is a directory";
+                try {
+                    $result = $this->codeService->replaceInFile(
+                        $sandboxId,
+                        $user,
+                        $path,
+                        $op['search'],
+                        $op['replace'],
+                        $op['limit'] ?? null,
+                        $op['create'] ?? false,
+                    );
+                } catch (\Throwable $e) {
+                    $results[] = "{$label} — ERROR: {$e->getMessage()}";
                     $hasErrors = true;
                     continue;
                 }
 
-                // Constructing parameters for replace
-                $replaceContent = "path: {$op['path']}\nsearch: {$op['search']}\nreplace: {$op['replace']}";
-                if (isset($op['limit'])) {
-                    $replaceContent .= "\nlimit: {$op['limit']}";
-                }
+                $results[] = match ($result->status) {
+                    EditResult::UPDATED   => "{$label} — OK",
+                    EditResult::CREATED   => "{$label} — CREATED",
+                    EditResult::NO_CHANGE => "{$label} — NO CHANGE",
+                    default               => "{$label} — FAILED: {$result->toText()}",
+                };
 
-                // Calling the existing replace
-                $replaceResult = $this->replace($replaceContent, $context);
-
-                if (str_starts_with($replaceResult, 'Error:') || str_starts_with($replaceResult, 'Warning:')) {
-                    $results[] = "{$label} — FAILED: {$replaceResult}";
+                if (!$result->isSuccess() && $result->status !== EditResult::NO_CHANGE) {
                     $hasErrors = true;
-                } else {
-                    $results[] = "{$label} — OK";
                 }
-
-            } catch (\Throwable $e) {
-                $results[] = "{$label} — ERROR: {$e->getMessage()}";
-                $hasErrors = true;
-            }
-        }
-
-        $summary = $hasErrors
-            ? "Batch completed with errors ({$totalFiles} files processed):"
-            : "Batch completed successfully ({$totalFiles} files):";
-
-        return $summary . "\n" . implode("\n", $results);
-    }
-
-    /**
-     * Parse batch content into array of operations.
-     *
-     * Format:
-     *   1. path: file.php | search: old | replace: new | limit: 1
-     *   2. path: file2.php | search: old | replace: new | create: true
-     *
-     * Lines starting with # are comments.
-     *
-     * @return array<int, array{index: int, path: string, search: string, replace: string, limit?: int, create?: bool}>
-     */
-    private function parseBatchOperations(string $content): array
-    {
-        $operations = [];
-        $lines = explode("\n", trim($content));
-
-        foreach ($lines as $line) {
-            $line = trim($line);
-
-            // Skip empty lines and comments.
-            if (empty($line) || str_starts_with($line, '#')) {
-                continue;
             }
 
-            // Remove numbering (1. / 2. / [1] / etc.)
-            $line = preg_replace('/^(\d+[\.\)]\s*|\[\d+\]\s*)/', '', trim($line));
+            $summary = $hasErrors
+                ? "Batch completed with errors ({$totalFiles} files processed):"
+                : "Batch completed successfully ({$totalFiles} files):";
 
-            $line = str_replace(' | ', "\n", $line);
-
-            // Parsing key-value pairs
-            $params = $this->parseKeyValue($line);
-
-            if (!isset($params['path']) || !isset($params['replace'])) {
-                continue; // Skip invalid lines
-            }
-
-            $op = [
-                'index'   => count($operations) + 1,
-                'path'    => $params['path'],
-                'search'  => $params['search'] ?? null,
-                'replace' => $params['replace'],
-            ];
-
-            if (isset($params['limit'])) {
-                $op['limit'] = (int) $params['limit'];
-            }
-
-            if (isset($params['create'])) {
-                $op['create'] = filter_var($params['create'], FILTER_VALIDATE_BOOLEAN);
-            }
-
-            $operations[] = $op;
-        }
-
-        return $operations;
+            return $summary . "\n" . implode("\n", $results);
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -1123,47 +800,43 @@ class CodePlugin implements CommandPluginInterface
     // -------------------------------------------------------------------------
 
     /**
-     * Execute a shell command in the assigned sandbox and return formatted output.
+     * Common prelude: plugin enabled + running sandbox.
+     *
+     * @param callable(string, string): string $fn  receives (sandboxId, user)
      */
-    private function exec(PluginExecutionContext $context, string $cmd, string $label): string
+    private function withSandbox(PluginExecutionContext $context, callable $fn): string
     {
-        $raw = $this->execRaw($context, $cmd);
-        return "[{$label}]\n{$raw}";
-    }
+        if (!$context->enabled) {
+            return 'Error: Code plugin is disabled.';
+        }
 
-    /**
-     * Execute a shell command and return raw output string.
-     */
-    private function execRaw(PluginExecutionContext $context, string $cmd): string
-    {
         $sandboxId = $this->resolvesSandboxId($context);
-
         if (!$sandboxId) {
             return 'Error: no sandbox assigned to this preset or sandbox is not running.';
         }
 
-        $user    = $context->get('user', 'sandbox-user');
-        $timeout = 15;
-
         try {
-            $result = $this->sandboxManager->executeCommand($sandboxId, $cmd, $user, $timeout);
-            $output = trim($result->output);
-            $error  = trim($result->error);
-
-            if ($result->exitCode !== 0) {
-                return "[exit={$result->exitCode}] " . ($error ?: $output ?: 'Unknown error');
-            }
-
-            return $output ?: '(no output)';
-
+            return $fn($sandboxId, $this->sandboxUser($context));
         } catch (\Throwable $e) {
-            $this->logger->error('CodePlugin::exec error', [
+            $this->logger->error('CodePlugin error', [
                 'preset_id' => $context->preset->id,
-                'cmd'       => substr($cmd, 0, 200),
                 'error'     => $e->getMessage(),
             ]);
+
             return 'Error: ' . $e->getMessage();
         }
+    }
+
+    private function sandboxUser(PluginExecutionContext $context): string
+    {
+        return (string) $context->get('user', 'sandbox-user');
+    }
+
+    private function workspaceRoot(PluginExecutionContext $context): string
+    {
+        $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
+
+        return is_string($root) && $root !== '' ? $root : '/home/sandbox-user';
     }
 
     /**
@@ -1195,84 +868,16 @@ class CodePlugin implements CommandPluginInterface
     }
 
     /**
-     * Parse simple "key: value" multiline format.
-     *
-     * @return array<string, string>
-     */
-    private function parseKeyValue(string $content): array
-    {
-        $content = str_replace(' | ', "\n", $content);
-        $result = [];
-        $lines  = explode("\n", $content);
-        $currentKey = null;
-        $buffer = [];
-
-        foreach ($lines as $line) {
-            if (preg_match('/^\s*([\w\-]+):\s*(.*)$/', $line, $m)) {
-                if ($currentKey !== null) {
-                    $result[$currentKey] = implode("\n", $buffer);
-                }
-                $currentKey = $m[1];
-                $buffer     = [$m[2]];
-            } elseif ($currentKey !== null) {
-                $buffer[] = $line;
-            }
-        }
-
-        if ($currentKey !== null) {
-            $result[$currentKey] = implode("\n", $buffer);
-        }
-
-        // Trim values
-        return array_map('trim', $result);
-    }
-
-    private function getUnifiedDiff(PluginExecutionContext $context, string $path, string $old, string $new): string
-    {
-        // Write old/new to temporary files
-        $oldEnc = base64_encode($old);
-        $newEnc = base64_encode($new);
-
-        $cmd = sprintf(
-            'oldf=$(mktemp /tmp/old_XXXXXX) && newf=$(mktemp /tmp/new_XXXXXX) && ' .
-            'echo %s | base64 -d > "$oldf" && ' .
-            'echo %s | base64 -d > "$newf" && ' .
-            'diff -u --label %s --label %s "$oldf" "$newf" 2>/dev/null || true && ' .
-            'rm -f "$oldf" "$newf"',
-            escapeshellarg($oldEnc),
-            escapeshellarg($newEnc),
-            escapeshellarg("a/$path"),
-            escapeshellarg("b/$path"),
-        );
-
-        $diff = trim($this->execRaw($context, $cmd));
-        return $diff ?: '(no diff)';
-    }
-
-    private function pathType(PluginExecutionContext $context, string $path): string
-    {
-        $cmd = sprintf(
-            '[ -f %s ] && echo FILE || ([ -d %s ] && echo DIR || echo NO)',
-            escapeshellarg($path),
-            escapeshellarg($path)
-        );
-
-        return trim($this->execRaw($context, $cmd));
-    }
-
-    /**
      * Strip "key: " prefix and expand ~ to /home/sandbox-user.
      * Safe to call on any model-provided path input.
      */
-    private function normalizePath(string $input, PluginExecutionContext $context): string
+    private function normalizePath(?string $input, PluginExecutionContext $context): string
     {
-        $input = trim($input);
+        $input = trim((string) $input);
 
-        // 1. Strip model noise like "key: /path"
-        // (only safe prefixes, not arbitrary ":")
+        // 1. Strip model noise like "path: /path" (only safe prefixes, not arbitrary ":")
         if (preg_match('/^[a-zA-Z_]+:\s+/', $input)) {
-            $input = preg_replace('/^[a-zA-Z_]+:\s+/', '', $input);
-            $input = trim($input);
+            $input = trim(preg_replace('/^[a-zA-Z_]+:\s+/', '', $input));
         }
 
         if ($input === '' || $input === '.') {
@@ -1288,17 +893,10 @@ class CodePlugin implements CommandPluginInterface
 
         // 3. Resolve relative paths using workspace root (if available)
         if (!str_starts_with($input, '/')) {
-            if ($context !== null) {
-                $root = $this->pluginMetadata->get(
-                    $context->preset,
-                    'projectmap',
-                    'workspace_root'
-                );
+            $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
 
-                if (is_string($root) && $root !== '') {
-                    $root = $this->normalizeAbsolutePath($root);
-                    $input = rtrim($root, '/') . '/' . $input;
-                }
+            if (is_string($root) && $root !== '') {
+                $input = rtrim($this->normalizeAbsolutePath($root), '/') . '/' . $input;
             }
         }
 
@@ -1306,17 +904,13 @@ class CodePlugin implements CommandPluginInterface
         return $this->normalizeAbsolutePath($input);
     }
 
-
     private function normalizeAbsolutePath(string $path): string
     {
-        $path = str_replace('\\', '/', $path);
-
+        $path       = str_replace('\\', '/', $path);
         $isAbsolute = str_starts_with($path, '/');
+        $stack      = [];
 
-        $parts = explode('/', $path);
-        $stack = [];
-
-        foreach ($parts as $part) {
+        foreach (explode('/', $path) as $part) {
             if ($part === '' || $part === '.') {
                 continue;
             }
@@ -1364,5 +958,4 @@ class CodePlugin implements CommandPluginInterface
     {
         return true;
     }
-
 }

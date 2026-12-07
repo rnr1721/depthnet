@@ -10,6 +10,7 @@ use App\Models\AiPreset;
 use App\Services\Agent\Capabilities\Messenger\DTO\MediaInfo;
 use App\Services\Agent\Capabilities\Speech\DTO\AudioData;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -22,7 +23,9 @@ use Psr\Log\LoggerInterface;
  * command (on demand, for something seen in a chat history).
  *
  * Files are downloaded into a private temp dir per call and always removed —
- * only text survives, same rule as the vision and speech layers.
+ * only text survives, same rule as the vision and speech layers. Exception:
+ * native vision, where an image is copied into VisionImageStore first and
+ * returned as KIND_ATTACHED, so the agent sees the picture itself.
  *
  * Returns null when there is nothing to do (media type not interpretable, or
  * the capability that would interpret it isn't available) — the caller then
@@ -36,6 +39,7 @@ class MediaInterpreter
         protected VisionServiceInterface $vision,
         protected LoggerInterface $logger,
         protected ?string $tempBase = null,
+        protected ?NativeImageIntake $nativeImages = null,
     ) {
     }
 
@@ -59,6 +63,9 @@ class MediaInterpreter
      * @param MediaInfo|null $known    Media info when already known (inbound); null when
      *                                 the caller only has chat + id (plugin command).
      * @param string|null    $question Optional question for images ("what's the total?").
+     * @param bool           $allowNative Native vision may keep the image itself
+     *                                (KIND_ATTACHED). Pass false where only text
+     *                                can travel (input pool).
      */
     public function interpret(
         AiPreset $preset,
@@ -67,6 +74,7 @@ class MediaInterpreter
         string $messageId,
         ?MediaInfo $known = null,
         ?string $question = null,
+        bool $allowNative = true,
     ): ?MediaInterpretation {
         if ($known !== null && !$this->canInterpret($preset, $known)) {
             return null;
@@ -101,7 +109,13 @@ class MediaInterpreter
             }
 
             if ($media->isImage() && $this->vision->isAvailable($preset)) {
-                return $this->describe($preset, $file->path, $media, $question);
+                // Native vision: keep the picture (copied out of the temp dir,
+                // which is removed below). Otherwise describe, as before.
+                $attached = $allowNative
+                    ? $this->attach($preset, $file->path, $media, $chatAddress, $messageId, $question)
+                    : null;
+
+                return $attached ?? $this->describe($preset, $file->path, $media, $question);
             }
 
             return new MediaInterpretation(
@@ -164,6 +178,45 @@ class MediaInterpreter
         return $result->success
             ? new MediaInterpretation(MediaInterpretation::KIND_DESCRIPTION, trim((string) $result->text), $media)
             : new MediaInterpretation(MediaInterpretation::KIND_UNAVAILABLE, 'could not describe: ' . $result->error, $media);
+    }
+
+    /**
+     * Native vision: store the downloaded image for the model to see.
+     * Null when vision isn't native or storing failed — the caller describes.
+     */
+    private function attach(
+        AiPreset $preset,
+        string $path,
+        MediaInfo $media,
+        string $chatAddress,
+        string $messageId,
+        ?string $question,
+    ): ?MediaInterpretation {
+        if ($this->nativeImages === null || !$this->nativeImages->isNative($preset)) {
+            return null;
+        }
+
+        $bytes = @file_get_contents($path);
+        if ($bytes === false || $bytes === '') {
+            return null;
+        }
+
+        $mime = $media->mime ?: ((function_exists('mime_content_type') ? @mime_content_type($path) : null) ?: 'image/jpeg');
+        $name = $media->name ?: "{$chatAddress} #{$messageId}";
+
+        $ref = $this->nativeImages->capture(
+            ImageData::fromBinary($bytes, $mime, 'messenger:' . $media->type),
+            $name,
+            $preset,
+        );
+
+        if ($ref === null) {
+            return null;
+        }
+
+        $note = $question !== null && trim($question) !== '' ? 'Question about it: ' . trim($question) : '';
+
+        return new MediaInterpretation(MediaInterpretation::KIND_ATTACHED, $note, $media, $ref);
     }
 
     private function whyNot(AiPreset $preset, MediaInfo $media): string

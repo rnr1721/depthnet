@@ -16,6 +16,7 @@ use App\Contracts\Chat\ChatExporterServiceInterface;
 use App\Contracts\Chat\ChatFileAttachmentServiceInterface;
 use App\Contracts\Chat\ChatServiceInterface;
 use App\Contracts\Chat\ChatStatusServiceInterface;
+use App\Contracts\Chat\InputPoolServiceInterface;
 use App\Contracts\Chat\PresetAccessServiceInterface;
 use App\Contracts\Settings\OptionsServiceInterface;
 use App\Contracts\Users\UserServiceInterface;
@@ -24,6 +25,7 @@ use App\Http\Requests\Admin\Preset\UpdatePresetRequest;
 use App\Http\Requests\Chat\ChatExportRequest;
 use App\Http\Requests\Chat\SendMessageRequest;
 use App\Http\Requests\Chat\UpdatePresetSettingsRequest;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -193,18 +195,28 @@ class ChatController extends Controller
         SendMessageRequest $request,
         AuthServiceInterface $authService,
         ChatStatusServiceInterface $chatStatusService,
-        ChatFileAttachmentServiceInterface $chatFileAttachmentService
+        ChatFileAttachmentServiceInterface $chatFileAttachmentService,
+        InputPoolServiceInterface $inputPoolService
     ) {
         $user     = $authService->getCurrentUser();
         $preset   = $this->resolveAccessiblePreset($request);
         $presetId = $preset->getId();
 
-        $content = $request->validated()['content'];
+        // May be empty when only files were sent (see SendMessageRequest).
+        $content = (string) ($request->validated()['content'] ?? '');
 
         $files = $request->file('files', []);
 
-        $attachmentResult = ['file_ids' => [], 'files' => []];
-        $photoResult = ['photos' => []];
+        $attachmentResult = ['file_ids' => [], 'files' => [], 'images' => []];
+        $photoResult = ['photos' => [], 'images' => []];
+
+        $presetActive = $chatStatusService->getPresetStatus($presetId);
+        $dispatch = !$presetActive;
+
+        // Native vision attaches images to the message row itself. A pool that
+        // only accumulates (no dispatch) creates no row yet — and pool items are
+        // plain text — so there the image is described instead.
+        $allowNative = $dispatch || !$inputPoolService->isEnabled($preset);
 
         if (!empty($files)) {
             $attachMode = $request->input('attach_mode', 'documents');
@@ -216,30 +228,35 @@ class ChatController extends Controller
             }
 
             if ($attachMode === 'chat') {
-                $photoResult = $chatFileAttachmentService->describeForChat($files, $preset);
+                $photoResult = $chatFileAttachmentService->describeForChat($files, $preset, $allowNative);
                 if ($photoResult['annotation']) {
                     $content .= $photoResult['annotation'];
                 }
             } else {
-                $attachmentResult = $chatFileAttachmentService->process($files, $preset);
+                $attachmentResult = $chatFileAttachmentService->process($files, $preset, $allowNative);
                 if ($attachmentResult['annotation']) {
                     $content .= $attachmentResult['annotation'];
                 }
             }
         }
 
-        $presetActive = $chatStatusService->getPresetStatus($presetId);
-        $dispatch = !$presetActive;
+        // Native-vision images must be on the row when it is created: the agent
+        // job is dispatched inside sendUserMessage() and may build its context
+        // before any later update() lands.
+        $images = array_merge($photoResult['images'] ?? [], $attachmentResult['images'] ?? []);
+        $createMeta = $images ? [VisionImageStore::META_KEY => $images] : [];
 
         // NOTE: pass the augmented $content (with annotations), not the raw validated one.
         $message = $this->chatService->sendUserMessage(
             $user,
             $presetId,
             $content,                       // was $request->validated()['content']
-            $dispatch
+            $dispatch,
+            $createMeta
         );
 
-        // Metadata: stored doc attachments + in-chat photos flag
+        // Metadata for the UI only (chips): stored doc attachments + in-chat photos.
+        // Nothing the agent depends on goes here — see $createMeta above.
         $meta = $message->metadata ?? [];
         if (!empty($attachmentResult['file_ids'])) {
             $meta['attachments'] = $attachmentResult['files'];
@@ -558,6 +575,38 @@ class ChatController extends Controller
         } catch (\Exception $e) {
             return response()->json(['error' => 'Failed to fetch users'], 500);
         }
+    }
+
+    /**
+     * GET chat/image/{messageId}/{index} — an image the agent was shown
+     * natively (Message::metadata['images'][index]).
+     *
+     * Same visibility as the message itself: PresetAccessService decides whether
+     * the current user may see that preset (admins: any; others: the default
+     * one) and throws 403/404 otherwise. The file name comes from the stored
+     * reference and is validated by VisionImageStore, never from the URL.
+     */
+    public function showImage(int $messageId, int $index, VisionImageStore $imageStore): Response
+    {
+        $message = $this->chatService->find($messageId);
+        if (!$message) {
+            abort(404);
+        }
+
+        $this->presetAccess->resolve((int) $message->preset_id);
+
+        $ref = VisionImageStore::refsFromMetadata($message->metadata)[$index] ?? null;
+        $raw = $ref !== null ? $imageStore->rawFor((int) $message->preset_id, $ref) : null;
+
+        if ($raw === null) {
+            abort(404);
+        }
+
+        return response($raw['bytes'], 200, [
+            'Content-Type'           => $raw['mime'],
+            'Cache-Control'          => 'private, max-age=86400',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     /**

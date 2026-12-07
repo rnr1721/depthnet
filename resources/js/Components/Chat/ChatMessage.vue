@@ -179,6 +179,26 @@
         {{ t('chat_response_shown_below') || 'Response shown below' }}
       </div>
 
+      <!-- Images the agent sees natively (thumbnails; click opens full size) -->
+      <div v-if="nativeImages.length" class="mt-2 flex flex-wrap gap-2">
+        <a v-for="img in nativeImages" :key="img.index" :href="img.url" target="_blank" rel="noopener"
+          class="relative block" :title="img.name">
+          <img :src="img.url" :alt="img.name" loading="lazy" :class="[
+            'max-h-48 max-w-full sm:max-w-xs rounded-lg object-cover border',
+            message.role === 'user' ? 'border-indigo-400' : (isDark ? 'border-gray-600' : 'border-gray-200')
+          ]" @error="onImageError(img.index)" />
+          <span :title="t('chat_photo_native')" :class="[
+            'absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[10px] leading-none',
+            'bg-black/60 text-white'
+          ]">👁</span>
+        </a>
+        <!-- File gone (history restored without files, etc.) -->
+        <span v-for="idx in brokenImages" :key="`broken-${idx}`" :class="[
+          'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs',
+          isDark ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'
+        ]">🖼️ {{ imageRefs[idx]?.name }} — {{ t('chat_photo_unavailable') }}</span>
+      </div>
+
       <!-- Commands -->
       <div v-for="command in extractedCommands" :key="command.id" :class="[
         'border rounded-md mt-2 mb-2',
@@ -460,6 +480,36 @@ const isCurrentlySpeaking = computed(() =>
   props.speakingMessageId !== null &&
   props.speakingMessageId === props.message.id
 );
+
+// ─── Native-vision images ─────────────────────────────────────────────────────
+
+/** References stored on the message (metadata.images) — no paths, no base64. */
+const imageRefs = computed(() => {
+  const refs = props.message.metadata?.images;
+  return Array.isArray(refs) ? refs.filter(r => r && r.file) : [];
+});
+
+const brokenImageSet = ref(new Set());
+
+const nativeImages = computed(() => {
+  if (!props.message.id || props.message.pending) return [];
+  return imageRefs.value
+    .map((ref, index) => ({
+      index,
+      name: ref.name || 'image',
+      url: route('chat.image', { messageId: props.message.id, index }),
+    }))
+    .filter(img => !brokenImageSet.value.has(img.index));
+});
+
+const brokenImages = computed(() => [...brokenImageSet.value]);
+
+function onImageError(index) {
+  brokenImageSet.value = new Set([...brokenImageSet.value, index]);
+}
+
+/** Names whose ```photo [name]``` marker is replaced by a thumbnail. */
+const nativeImageNames = computed(() => new Set(imageRefs.value.map(r => r.name)));
 
 // ─── Computed ─────────────────────────────────────────────────────────────────
 
@@ -804,7 +854,13 @@ function extractChips(text, slot) {
     return `<details class="${kind}-chip my-1"><summary class="${sum} inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium cursor-pointer select-none"><span>${photo ? '📷' : '📄'}</span><span>${escapeHtml(label)}</span></summary>${inner}</details>`;
   };
   return String(text)
-    .replace(/```photo\n([\s\S]*?)```/g, (m, inner) => '\n\n' + slot(chip('photo', inner.trim())) + '\n\n')
+    .replace(/```photo\n([\s\S]*?)```/g, (m, inner) => {
+      // A bare "[name]" marker of a natively seen image: the thumbnail below
+      // shows it, a chip with just the name would only duplicate it.
+      const bare = inner.trim().match(/^\[(.+)\]$/);
+      if (bare && nativeImageNames.value.has(bare[1])) return '';
+      return '\n\n' + slot(chip('photo', inner.trim())) + '\n\n';
+    })
     .replace(/```file\n([\s\S]*?)```/g, (m, inner) => '\n\n' + slot(chip('file', inner.trim())) + '\n\n');
 }
 

@@ -32,6 +32,7 @@ use App\Http\Controllers\Admin\WakeScheduleController;
 use App\Http\Controllers\Admin\WorkspaceController;
 use App\Http\Controllers\ApiKeyController;
 use App\Http\Controllers\Auth\AuthController;
+use App\Http\Controllers\ChatConsoleController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\VoiceController;
@@ -72,6 +73,11 @@ Route::middleware('auth')->group(function () {
         Route::get('new-messages/{lastId?}', [ChatController::class, 'getNewMessages'])->name('new-messages');
         Route::get('users', [ChatController::class, 'getUsers'])->name('users');
         Route::get('status', [ChatController::class, 'getAgentStatus'])->name('status');
+        // Images shown to a native-vision model (thumbnails). Access follows the
+        // message's preset — checked in the controller, like the rest of chat.
+        Route::get('image/{messageId}/{index}', [ChatController::class, 'showImage'])
+            ->where(['messageId' => '[0-9]+', 'index' => '[0-9]+'])
+            ->name('image');
 
         // Admin only: destructive actions and agent configuration
         Route::middleware(AdminMiddleware::class)->group(function () {
@@ -83,6 +89,10 @@ Route::middleware('auth')->group(function () {
             Route::put('preset/{id}', [ChatController::class, 'updatePreset'])->name('preset.update');
             Route::get('message/{messageId}/system-prompt', [ChatController::class, 'getSystemPrompt'])->name('message.system-prompt');
         });
+
+        Route::get('console/plugins', [ChatConsoleController::class, 'plugins'])->name('console.plugins');
+        Route::post('console/run', [ChatConsoleController::class, 'run'])->middleware('throttle:60,1')->name('console.run');
+
     });
 
     // Voice: speak/transcribe call paid external APIs -> rate limit

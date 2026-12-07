@@ -291,7 +291,8 @@ class PresetCapabilityController extends Controller
             'vision' => $this->buildCapabilityEntry(
                 capability:    'vision',
                 label:         'Vision',
-                description:   'Turns images into text descriptions the agent can perceive.',
+                description:   'Lets the agent perceive images: described by a vision model, '
+                    . 'or seen directly by the preset\'s own model (Native).',
                 registry:      $this->visionRegistry,
                 currentConfig: $existing->get('vision'),
             ),
@@ -466,8 +467,22 @@ class PresetCapabilityController extends Controller
     }
 
     /**
+     * 64×64 solid red PNG. Big enough for providers that reject tiny images
+     * (some VLMs require each side > 10–28 px; the old 1×1 pixel was refused
+     * or silently upscaled into noise).
+     */
+    private const VISION_TEST_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAUElEQVRo3u3PQREAAAQAMGTQP5kwUni42xospzs+q3hOQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA4N4CQ5MBhCWxhP0AAAAASUVORK5CYII=';
+
+    /** "Red" in the languages a model is likely to answer in. */
+    private const VISION_TEST_EXPECT = ['red', 'красн', 'червон', 'rot', 'rouge', 'rojo', 'rosso', 'czerw'];
+
+    /**
      * Run a vision test for the preset's current config.
-     * Sends a tiny solid-colour PNG and asks for a one-word description.
+     *
+     * Sends a solid red image and checks that the answer actually says "red".
+     * A reply alone proves only that the API answered: a text-only model (or a
+     * native preset whose engine dropped the image) still produces a plausible
+     * word. Checking the colour turns this into "does the model really see?".
      */
     private function testVision(AiPreset $preset): array
     {
@@ -478,31 +493,53 @@ class PresetCapabilityController extends Controller
             ];
         }
 
-        $pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-
         $image = new ImageData(
-            base64:      $pngBase64,
+            base64:      self::VISION_TEST_PNG,
             mimeType:    'image/png',
             sourceLabel: 'capability-test',
         );
 
-        $description = $this->visionService->describe(
+        $result = $this->visionService->describeResult(
             $image,
-            'Name the main color of this image in one word.',
+            'What is the main color of this image? Answer with one word.',
             $preset
         );
 
-        if ($description === null) {
+        if (!$result->success) {
             return [
                 'success' => false,
-                'message' => 'Vision request failed. Check your API key and model.',
+                'message' => $result->error ?? 'Vision request failed. Check your API key and model.',
+            ];
+        }
+
+        $answer = mb_strtolower((string) $result->text);
+        $sawRed = false;
+        foreach (self::VISION_TEST_EXPECT as $word) {
+            if (str_contains($answer, $word)) {
+                $sawRed = true;
+                break;
+            }
+        }
+
+        $native = $this->visionService->isNative($preset);
+
+        if (!$sawRed) {
+            return [
+                'success'     => false,
+                'message'     => 'The model answered, but not "red" — it probably does not see the image. '
+                    . ($native
+                        ? 'Check that the preset\'s model accepts image input.'
+                        : 'Check that the selected model is a vision model.'),
+                'description' => mb_substr((string) $result->text, 0, 200),
             ];
         }
 
         return [
             'success'     => true,
-            'message'     => 'Vision is working correctly.',
-            'description' => mb_substr($description, 0, 200),
+            'message'     => $native
+                ? 'Vision is working: the preset\'s own model sees images.'
+                : 'Vision is working correctly.',
+            'description' => mb_substr((string) $result->text, 0, 200),
         ];
     }
 

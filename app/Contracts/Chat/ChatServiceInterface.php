@@ -92,9 +92,19 @@ interface ChatServiceInterface
      * @param int $presetId
      * @param string $content Message content
      * @param bool $dispatch Whether to flush and dispatch the pool immediately
+     * @param array $metadata Extra metadata written AT CREATION of the message
+     *                        (e.g. native-vision 'images'). Must not wait for a
+     *                        later update(): the agent job may already be running.
+     *                        Ignored when the pool accumulates without dispatch.
      * @return Message Created message (or unsaved stub if pool is accumulating)
      */
-    public function sendUserMessage(User $user, int $presetId, string $content, bool $dispatch = false): Message;
+    public function sendUserMessage(
+        User $user,
+        int $presetId,
+        string $content,
+        bool $dispatch = false,
+        array $metadata = [],
+    ): Message;
 
     /**
      * Add an external input to the preset's pool from a named source (API input).

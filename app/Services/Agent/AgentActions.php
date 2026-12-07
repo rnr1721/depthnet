@@ -12,6 +12,7 @@ use App\Contracts\Agent\ToolCallParserInterface;
 use App\Contracts\Chat\ChatStatusServiceInterface;
 use App\Contracts\Settings\OptionsServiceInterface;
 use App\Models\AiPreset;
+use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
 use App\Services\Agent\DTO\ActionsResponseDTO;
 use App\Services\Agent\Plugins\AgentTaskPlugin;
 use App\Services\Agent\Plugins\DTO\CommandExecutionResult;
@@ -212,6 +213,10 @@ class AgentActions implements AgentActionsInterface
         $skillLoad   = (string) ($executionResult?->pluginExecutionMeta[SkillPlugin::META_LOAD] ?? '');
         $skillUnload = (string) ($executionResult?->pluginExecutionMeta[SkillPlugin::META_UNLOAD] ?? '');
 
+        // Native vision: image references collected from tools (MCP, browser).
+        $images = $executionResult?->pluginExecutionMeta[NativeImageIntake::META_KEY] ?? [];
+        $images = is_array($images) ? array_values(array_filter($images, 'is_array')) : [];
+
         return new ActionsResponseDTO(
             $output,
             $role,
@@ -227,6 +232,7 @@ class AgentActions implements AgentActionsInterface
             $plannerCommitted,
             $skillLoad,
             $skillUnload,
+            $images,
         );
     }
 

@@ -11,6 +11,9 @@ RUN apt-get update && apt-get install -y \
     curl \
     libicu-dev \
     libpng-dev \
+    libjpeg62-turbo-dev \
+    libfreetype6-dev \
+    libwebp-dev \
     libonig-dev \
     libxml2-dev \
     libzip-dev \
@@ -34,6 +37,7 @@ RUN apt-get update && apt-get install -y \
     lsb-release \
     libmagickwand-dev \
     imagemagick \
+    && docker-php-ext-configure gd --with-jpeg --with-freetype --with-webp \
     && docker-php-ext-install pdo_mysql mbstring exif pcntl bcmath gd intl zip && rm -rf /var/lib/apt/lists/*
 
 # Install phpredis extension

@@ -16,7 +16,7 @@ namespace App\Services\Agent\Capabilities\Vision;
  */
 final class ImageTrace
 {
-    public const NOTE_SEEN_EARLIER = 'seen earlier';
+    public const NOTE_SEEN_EARLIER = 'shown earlier, no longer attached';
     public const NOTE_UNAVAILABLE  = 'image no longer available';
 
     /** The marker written into the message text when the image is attached. */

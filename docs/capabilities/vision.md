@@ -145,7 +145,7 @@ The newest *Images stay visible for* such rows send real images. Older ones are
 replaced in the text by a trace:
 
 ```
-[cat.jpg — seen earlier]
+[cat.jpg — shown earlier, no longer attached]
 A tabby cat asleep on a windowsill…   ← only when "describe" is on and a description exists
 ```
 

@@ -2,37 +2,29 @@
 
 namespace App\Services\Agent\Capabilities\Speech;
 
-use App\Contracts\Agent\Capabilities\CapabilityProviderInterface;
 use App\Services\Agent\Capabilities\AbstractCapabilityRegistry;
-use App\Services\Agent\Capabilities\Speech\Drivers\BrowserTtsProvider;
-use App\Services\Agent\Capabilities\Speech\Drivers\OpenAiCompatibleTtsProvider;
 
 /**
  * Registry for text-to-speech providers.
+ *
+ * Drivers are tagged 'tts.drivers' in AiServiceProvider.
  */
 class TtsRegistry extends AbstractCapabilityRegistry
 {
-    protected function getCapabilityType(): string
+    public const CAPABILITY = 'tts';
+
+    public function getCapability(): string
     {
-        return 'tts';
+        return self::CAPABILITY;
     }
 
-    /**
-     * @param  string               $driverName
-     * @param  array<string, mixed> $config
-     */
-    protected function instantiate(string $driverName, array $config): CapabilityProviderInterface
+    public function getLabel(): string
     {
-        return match ($driverName) {
-            'browser' => new BrowserTtsProvider($config),
-            'openai_compatible' => new OpenAiCompatibleTtsProvider(
-                $this->http,
-                $this->logger,
-                $config
-            ),
-            default => throw new \InvalidArgumentException(
-                "No instantiation logic for TTS driver '{$driverName}'."
-            ),
-        };
+        return 'Text-to-Speech';
+    }
+
+    public function getDescription(): string
+    {
+        return 'Gives the agent a voice.';
     }
 }

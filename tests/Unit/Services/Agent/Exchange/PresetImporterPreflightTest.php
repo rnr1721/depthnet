@@ -26,13 +26,15 @@ use PHPUnit\Framework\TestCase;
  *   - dangling *_ref detection
  *   - active-prompt cardinality
  *   - engine availability (error) vs capability driver absence (warning)
+ *   - capabilities come from the catalog (messenger is not "unknown")
  *   - accumulation (all problems collected, not fail-fast)
  */
 class PresetImporterPreflightTest extends TestCase
 {
     private function makeImporter(
         array $knownEngines = ['claude', 'novita', 'deepseek'],
-        array $knownDrivers = ['novita', 'browser', 'openai_compatible'],
+        array $knownDrivers = ['novita', 'browser', 'openai_compatible', 'telegram'],
+        array $knownCapabilities = ['embedding', 'vision', 'messenger', 'stt', 'tts'],
         array $takenPresetCodes = [],
         array $takenAgentCodes = [],
     ): PresetImporter {
@@ -42,20 +44,17 @@ class PresetImporterPreflightTest extends TestCase
             fn ($name) => in_array($name, $knownEngines, true)
         );
 
-        // Capability registries: each is a CONCRETE class in the constructor
-        // signature (the four are indistinguishable by interface, so they're
-        // injected as concrete types). Mockery mocks the concrete class without
-        // calling its real constructor. has() answers from $knownDrivers.
-        $embeddingRegistry = Mockery::mock(\App\Services\Agent\Capabilities\Embedding\EmbeddingRegistry::class);
-        $visionRegistry    = Mockery::mock(\App\Services\Agent\Capabilities\Vision\VisionRegistry::class);
-        $sttRegistry       = Mockery::mock(\App\Services\Agent\Capabilities\Speech\SttRegistry::class);
-        $ttsRegistry       = Mockery::mock(\App\Services\Agent\Capabilities\Speech\TtsRegistry::class);
-
-        foreach ([$embeddingRegistry, $visionRegistry, $sttRegistry, $ttsRegistry] as $reg) {
-            $reg->shouldReceive('has')->andReturnUsing(
-                fn ($d) => in_array($d, $knownDrivers, true)
-            );
-        }
+        // Capability catalog: knows $knownCapabilities; each registry's has()
+        // answers from $knownDrivers.
+        $catalog = Mockery::mock(\App\Contracts\Agent\Capabilities\CapabilityCatalogInterface::class);
+        $catalog->shouldReceive('get')->andReturnUsing(function ($capability) use ($knownCapabilities, $knownDrivers) {
+            if (!in_array($capability, $knownCapabilities, true)) {
+                return null;
+            }
+            $reg = Mockery::mock(\App\Contracts\Agent\Capabilities\CapabilityRegistryInterface::class);
+            $reg->shouldReceive('has')->andReturnUsing(fn ($d) => in_array($d, $knownDrivers, true));
+            return $reg;
+        });
 
         // AiPreset model mock: whereIn('preset_code', ...)->pluck() → taken codes.
         $presetModel = Mockery::mock(\App\Models\AiPreset::class);
@@ -82,10 +81,7 @@ class PresetImporterPreflightTest extends TestCase
             $engineRegistry,
             Mockery::mock(AgentServiceInterface::class),
             $presetModel,
-            $embeddingRegistry,
-            $visionRegistry,
-            $sttRegistry,
-            $ttsRegistry,
+            $catalog,
             $db,
             $logger,
         );
@@ -229,5 +225,31 @@ class PresetImporterPreflightTest extends TestCase
         ]));
 
         $this->assertGreaterThanOrEqual(2, count($r->errors));
+    }
+
+    public function test_messenger_capability_is_known(): void
+    {
+        // The importer used to list four registries by hand and missed messenger,
+        // so every bundle with a Telegram config warned "unknown capability".
+        $r = $this->makeImporter()->preflight($this->validBundle([
+            'capability_configs' => [
+                ['capability' => 'messenger', 'driver' => 'telegram', 'config' => []],
+            ],
+        ]));
+
+        $this->assertFalse($r->hasErrors(), implode('; ', $r->errors));
+        $this->assertEmpty($r->warnings, implode('; ', $r->warnings));
+    }
+
+    public function test_unknown_capability_is_warning(): void
+    {
+        $r = $this->makeImporter()->preflight($this->validBundle([
+            'capability_configs' => [
+                ['capability' => 'teleport', 'driver' => 'x', 'config' => []],
+            ],
+        ]));
+
+        $this->assertFalse($r->hasErrors(), implode('; ', $r->errors));
+        $this->assertStringContainsString("unknown capability 'teleport'", implode(' ', $r->warnings));
     }
 }

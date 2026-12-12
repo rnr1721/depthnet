@@ -8,14 +8,31 @@ use App\Models\PresetCapabilityConfig;
 /**
  * Registry for capability providers of a specific type.
  *
- * One registry instance exists per capability type (embedding, image, ...).
- * Providers register themselves via a ServiceProvider.
+ * One registry instance exists per capability type (embedding, vision, ...).
+ * Registries are tagged 'capabilities' in the container and collected by
+ * CapabilityCatalogInterface; driver classes are tagged '<capability>.drivers'.
  * The registry creates configured instances from preset DB configs.
  *
  * @template T of CapabilityProviderInterface
  */
 interface CapabilityRegistryInterface
 {
+    /**
+     * The capability key stored in preset_capability_configs.capability and
+     * used in routes: 'embedding', 'vision', 'messenger', ...
+     */
+    public function getCapability(): string;
+
+    /**
+     * Human-readable name for the capabilities page.
+     */
+    public function getLabel(): string;
+
+    /**
+     * One-line explanation for the capabilities page.
+     */
+    public function getDescription(): string;
+
     /**
      * Register a provider prototype.
      * Called from a ServiceProvider during boot.

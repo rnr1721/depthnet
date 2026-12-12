@@ -13,6 +13,8 @@ use App\Contracts\Agent\AgentJobServiceFactoryInterface;
 use App\Contracts\Agent\AgentJobServiceInterface;
 use App\Contracts\Agent\AgentMessageServiceInterface;
 use App\Contracts\Agent\Browser\BrowserServiceInterface;
+use App\Contracts\Agent\Capabilities\CapabilityCatalogInterface;
+use App\Contracts\Agent\Capabilities\CapabilityDriverFactoryInterface;
 use App\Contracts\Agent\Capabilities\EmbeddingServiceInterface;
 use App\Contracts\Agent\Capabilities\MessengerServiceInterface;
 use App\Contracts\Agent\Capabilities\SttServiceInterface;
@@ -114,21 +116,28 @@ use App\Services\Agent\AgentJobService;
 use App\Services\Agent\AgentJobServiceFactory;
 use App\Services\Agent\AgentMessageService;
 use App\Services\Agent\Browser\BrowserService;
+use App\Services\Agent\Capabilities\CapabilityCatalog;
+use App\Services\Agent\Capabilities\ContainerDriverFactory;
 use App\Services\Agent\Capabilities\Embedding\Drivers\NovitaEmbeddingProvider;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingRegistry;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingService;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingTester;
+use App\Services\Agent\Capabilities\Messenger\Drivers\Telegram\TelegramMessengerProvider;
 use App\Services\Agent\Capabilities\Messenger\Drivers\Telegram\TgcliRunner;
 use App\Services\Agent\Capabilities\Messenger\Inbound\MediaInterpreter;
 use App\Services\Agent\Capabilities\Messenger\MessengerRegistry;
 use App\Services\Agent\Capabilities\Messenger\MessengerService;
+use App\Services\Agent\Capabilities\Messenger\MessengerTester;
 use App\Services\Agent\Capabilities\Speech\Drivers\BrowserSttProvider;
 use App\Services\Agent\Capabilities\Speech\Drivers\BrowserTtsProvider;
 use App\Services\Agent\Capabilities\Speech\Drivers\OpenAiCompatibleSttProvider;
 use App\Services\Agent\Capabilities\Speech\Drivers\OpenAiCompatibleTtsProvider;
 use App\Services\Agent\Capabilities\Speech\SttRegistry;
 use App\Services\Agent\Capabilities\Speech\SttService;
+use App\Services\Agent\Capabilities\Speech\SttTester;
 use App\Services\Agent\Capabilities\Speech\TtsRegistry;
 use App\Services\Agent\Capabilities\Speech\TtsService;
+use App\Services\Agent\Capabilities\Speech\TtsTester;
 use App\Services\Agent\Capabilities\Vision\Drivers\ClaudeVisionProvider;
 use App\Services\Agent\Capabilities\Vision\Drivers\NativeVisionProvider;
 use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
@@ -137,6 +146,7 @@ use App\Services\Agent\Capabilities\Vision\NativeImageContextPreparer;
 use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\Capabilities\Vision\VisionRegistry;
 use App\Services\Agent\Capabilities\Vision\VisionService;
+use App\Services\Agent\Capabilities\Vision\VisionTester;
 use App\Services\Agent\Cleanup\PresetCleanupFactory;
 use App\Services\Agent\Cleanup\PresetCleanupService;
 use App\Services\Agent\Code\Adapters\Go\GoAdapter;
@@ -399,64 +409,7 @@ class AiServiceProvider extends ServiceProvider
         $this->app->singleton(OntologyServiceInterface::class, OntologyService::class);
         $this->app->bind(OntologyQueryServiceInterface::class, OntologyQueryService::class);
 
-        // EmbeddingRegistry: singleton so all drivers are registered once.
-        $this->app->singleton(EmbeddingRegistry::class, function ($app) {
-            $registry = new EmbeddingRegistry(
-                $app->make(HttpFactory::class),
-                $app->make(LoggerInterface::class),
-            );
-
-            // Register Novita as the first available embedding driver.
-            // Add new drivers here as they become available.
-            $registry->register(
-                new NovitaEmbeddingProvider(
-                    $app->make(HttpFactory::class),
-                    $app->make(LoggerInterface::class),
-                )
-            );
-
-            // $registry->register(new OpenAiEmbeddingProvider(...));
-
-            return $registry;
-        });
-
-        $this->app->singleton(EmbeddingServiceInterface::class, EmbeddingService::class);
-
-        $this->app->singleton(VisionRegistry::class, function ($app) {
-            $registry = new VisionRegistry(
-                $app->make(HttpFactory::class),
-                $app->make(LoggerInterface::class),
-            );
-
-            $registry->register(
-                new NovitaVisionProvider(
-                    $app->make(HttpFactory::class),
-                    $app->make(LoggerInterface::class),
-                )
-            );
-
-            $registry->register(
-                new ClaudeVisionProvider(
-                    $app->make(HttpFactory::class),
-                    $app->make(LoggerInterface::class),
-                )
-            );
-
-            // Native: the preset's own chat model sees images. Prototype only
-            // (config fields / validation); the real instance is bound to a
-            // preset in makeForPreset(). Gets the container, not the engine
-            // services — those are resolved lazily on first describe.
-            $registry->register(
-                new NativeVisionProvider(
-                    $app->make(LoggerInterface::class),
-                    $app,
-                )
-            );
-
-            return $registry;
-        });
-
-        $this->app->singleton(VisionServiceInterface::class, VisionService::class);
+        $this->registerCapabilities();
 
         // Files of images shown to a native-vision model (see VisionImageStore).
         $this->app->singleton(VisionImageStore::class, fn ($app) => new VisionImageStore(
@@ -475,63 +428,6 @@ class AiServiceProvider extends ServiceProvider
             config('messenger.telegram.timeout'),
         ));
 
-        $this->app->singleton(MessengerRegistry::class, function ($app) {
-            $registry = new MessengerRegistry(
-                $app->make(\Illuminate\Http\Client\Factory::class),
-                $app->make(\Psr\Log\LoggerInterface::class),
-                $app->make(TgcliRunner::class),
-                config('messenger.telegram.data_dir'),
-            );
-
-            // Prototype: unbound (no preset) — used only for config fields/validation.
-            return $registry->register(
-                new \App\Services\Agent\Capabilities\Messenger\Drivers\Telegram\TelegramMessengerProvider(
-                    $app->make(TgcliRunner::class),
-                    $app->make(\Psr\Log\LoggerInterface::class),
-                    config('messenger.telegram.data_dir'),
-                )
-            );
-        });
-
-        $this->app->singleton(MessengerServiceInterface::class, MessengerService::class);
-
-        $this->app->singleton(SttRegistry::class, function ($app) {
-            $registry = new SttRegistry(
-                $app->make(HttpFactory::class),
-                $app->make(LoggerInterface::class),
-            );
-
-            $registry->register(new BrowserSttProvider());
-            $registry->register(
-                new OpenAiCompatibleSttProvider(
-                    $app->make(HttpFactory::class),
-                    $app->make(LoggerInterface::class),
-                )
-            );
-
-            return $registry;
-        });
-
-        $this->app->singleton(SttServiceInterface::class, SttService::class);
-
-        $this->app->singleton(TtsRegistry::class, function ($app) {
-            $registry = new TtsRegistry(
-                $app->make(HttpFactory::class),
-                $app->make(LoggerInterface::class),
-            );
-
-            $registry->register(new BrowserTtsProvider());
-            $registry->register(
-                new OpenAiCompatibleTtsProvider(
-                    $app->make(HttpFactory::class),
-                    $app->make(LoggerInterface::class),
-                )
-            );
-
-            return $registry;
-        });
-
-        $this->app->singleton(TtsServiceInterface::class, TtsService::class);
 
         // VectorMemoryFactory
         $this->app->singleton(VectorMemoryFactoryInterface::class, function ($app) {
@@ -725,6 +621,92 @@ class AiServiceProvider extends ServiceProvider
 
         $this->app->bind(PluginConsoleServiceInterface::class, PluginConsoleService::class);
 
+    }
+
+    /**
+     * Capabilities in display order, each with its driver classes.
+     *
+     * The registry is tagged 'capabilities', the drivers '<capability>.drivers',
+     * the tester 'capability.testers'. Nothing outside this table lists them,
+     * so a new capability is one entry here and a new driver one class in a
+     * list. A composer package can do the same from its own provider by tagging
+     * its classes.
+     *
+     * @var array<string, array{registry: class-string, drivers: list<class-string>, tester: class-string|null}>
+     */
+    protected const CAPABILITIES = [
+        'embedding' => [
+            'registry' => EmbeddingRegistry::class,
+            'drivers'  => [NovitaEmbeddingProvider::class],
+            'tester'   => EmbeddingTester::class,
+        ],
+        'vision' => [
+            'registry' => VisionRegistry::class,
+            // Native: the preset's own chat model sees images. Built unbound;
+            // makeForPreset() binds the preset (PresetBoundProviderInterface).
+            'drivers'  => [NovitaVisionProvider::class, ClaudeVisionProvider::class, NativeVisionProvider::class],
+            'tester'   => VisionTester::class,
+        ],
+        'messenger' => [
+            'registry' => MessengerRegistry::class,
+            'drivers'  => [TelegramMessengerProvider::class],
+            'tester'   => MessengerTester::class,
+        ],
+        'stt' => [
+            'registry' => SttRegistry::class,
+            'drivers'  => [BrowserSttProvider::class, OpenAiCompatibleSttProvider::class],
+            'tester'   => SttTester::class,
+        ],
+        'tts' => [
+            'registry' => TtsRegistry::class,
+            'drivers'  => [BrowserTtsProvider::class, OpenAiCompatibleTtsProvider::class],
+            'tester'   => TtsTester::class,
+        ],
+    ];
+
+    /**
+     * Wire capability registries, drivers, testers and their services.
+     *
+     * Registries are singletons so driver prototypes are built once. Drivers
+     * are built per use by CapabilityDriverFactoryInterface: the container
+     * autowires them and passes the stored config by name.
+     */
+    protected function registerCapabilities(): void
+    {
+        $this->app->bind(CapabilityDriverFactoryInterface::class, ContainerDriverFactory::class);
+
+        $registries = [];
+        $testers    = [];
+
+        foreach (self::CAPABILITIES as $capability => $spec) {
+            $tag = "{$capability}.drivers";
+            $this->app->tag($spec['drivers'], $tag);
+            $this->app->when($spec['registry'])->needs('$drivers')->giveTagged($tag);
+            $this->app->singleton($spec['registry']);
+
+            $registries[] = $spec['registry'];
+            if ($spec['tester'] !== null) {
+                $testers[] = $spec['tester'];
+            }
+        }
+
+        $this->app->tag($registries, 'capabilities');
+        $this->app->tag($testers, 'capability.testers');
+
+        $this->app->when(CapabilityCatalog::class)->needs('$registries')->giveTagged('capabilities');
+        $this->app->when(CapabilityCatalog::class)->needs('$testers')->giveTagged('capability.testers');
+        $this->app->singleton(CapabilityCatalogInterface::class, CapabilityCatalog::class);
+
+        // Driver primitives that are not part of the stored config.
+        $this->app->when(TelegramMessengerProvider::class)
+            ->needs('$baseDataDir')
+            ->giveConfig('messenger.telegram.data_dir');
+
+        $this->app->singleton(EmbeddingServiceInterface::class, EmbeddingService::class);
+        $this->app->singleton(VisionServiceInterface::class, VisionService::class);
+        $this->app->singleton(MessengerServiceInterface::class, MessengerService::class);
+        $this->app->singleton(SttServiceInterface::class, SttService::class);
+        $this->app->singleton(TtsServiceInterface::class, TtsService::class);
     }
 
     /**

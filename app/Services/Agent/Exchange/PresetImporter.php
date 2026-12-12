@@ -3,6 +3,7 @@
 namespace App\Services\Agent\Exchange;
 
 use App\Contracts\Agent\Exchange\PresetImporterInterface;
+use App\Contracts\Agent\Capabilities\CapabilityCatalogInterface;
 use App\Contracts\Agent\Models\EngineRegistryInterface;
 use App\Contracts\Agent\Models\PresetRegistryInterface;
 use App\Contracts\Agent\Models\PresetServiceInterface;
@@ -16,10 +17,6 @@ use App\Models\PresetCapabilityConfig;
 use App\Models\PresetKnownSource;
 use App\Models\PresetPluginData;
 use App\Models\PresetPromptVersion;
-use App\Services\Agent\Capabilities\Embedding\EmbeddingRegistry;
-use App\Services\Agent\Capabilities\Speech\SttRegistry;
-use App\Services\Agent\Capabilities\Speech\TtsRegistry;
-use App\Services\Agent\Capabilities\Vision\VisionRegistry;
 use App\Services\Agent\Exchange\DTO\ImportResult;
 use App\Services\Agent\Exchange\DTO\PreflightResult;
 use Illuminate\Database\DatabaseManager;
@@ -63,10 +60,7 @@ class PresetImporter implements PresetImporterInterface
         protected EngineRegistryInterface $engineRegistry,
         protected AgentServiceInterface $agentService,
         protected AiPreset $presetModel,
-        protected EmbeddingRegistry $embeddingRegistry,
-        protected VisionRegistry $visionRegistry,
-        protected SttRegistry $sttRegistry,
-        protected TtsRegistry $ttsRegistry,
+        protected CapabilityCatalogInterface $capabilities,
         protected DatabaseManager $db,
         protected LoggerInterface $logger,
     ) {
@@ -727,13 +721,7 @@ class PresetImporter implements PresetImporterInterface
             return;
         }
 
-        $registry = match ($capability) {
-            'embedding' => $this->embeddingRegistry,
-            'vision'    => $this->visionRegistry,
-            'stt'       => $this->sttRegistry,
-            'tts'       => $this->ttsRegistry,
-            default     => null,
-        };
+        $registry = $this->capabilities->get($capability);
 
         if ($registry === null) {
             $r->addWarning("{$label}: unknown capability '{$capability}' — config imported but may be inert.");

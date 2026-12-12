@@ -414,9 +414,12 @@ class HomeService implements HomeServiceInterface
         $tilt = $c->tilt !== null ? ($states[$c->tilt] ?? null) : null;
         $now  = $this->now()->getTimestamp();
         $ages = [];
+        // Age of the last REPORT, not of the last change: last_updated moves only
+        // when the value changes, so a camera that has not turned for a day
+        // looked "23h old" while HA polled it every few minutes.
         foreach ([$pan, $tilt] as $s) {
-            if ($s?->numeric() !== null && $s->lastUpdated !== null) {
-                $ages[] = max(0, $now - $s->lastUpdated->getTimestamp()) / 60;
+            if ($s?->numeric() !== null && $s->lastSeen() !== null) {
+                $ages[] = max(0, $now - $s->lastSeen()->getTimestamp()) / 60;
             }
         }
 

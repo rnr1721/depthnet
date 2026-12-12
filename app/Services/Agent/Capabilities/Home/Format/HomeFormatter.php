@@ -466,7 +466,9 @@ class HomeFormatter
 
     protected function ago(\DateTimeInterface $t): string
     {
-        return CarbonImmutable::instance($t)->diffForHumans(CarbonImmutable::instance($this->now()), ['syntax' => CarbonImmutable::DIFF_RELATIVE_TO_NOW]);
+        // English like the rest of the text, whatever the app locale is.
+        return CarbonImmutable::instance($t)->locale('en')
+            ->diffForHumans(CarbonImmutable::instance($this->now()), ['syntax' => CarbonImmutable::DIFF_RELATIVE_TO_NOW]);
     }
 
     protected function since(int $ts): int

@@ -263,6 +263,16 @@ class HomeServiceTest extends TestCase
         $this->assertEqualsWithDelta(30.0, $cam->ptz->ageMinutes, 0.01);
     }
 
+    public function test_position_age_is_the_last_report_not_the_last_change(): void
+    {
+        $this->ptz();
+        // Not turned for a day, but HA polled it 4 minutes ago.
+        $this->hub->set('sensor.hall_ptz_pan_position', '3137', [],
+            changed: '2026-12-11T11:00:00+00:00', reported: '2026-12-12T09:56:00+00:00', updated: '2026-12-11T11:00:00+00:00');
+
+        $this->assertEqualsWithDelta(4.0, $this->service()->cameras($this->preset)->cameras[0]->ptz->ageMinutes, 0.01);
+    }
+
     public function test_cameras_without_ptz_entities_cannot_turn(): void
     {
         $this->healthy();

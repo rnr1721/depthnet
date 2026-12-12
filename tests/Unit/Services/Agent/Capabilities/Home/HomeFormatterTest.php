@@ -46,6 +46,23 @@ class HomeFormatterTest extends TestCase
         $this->assertSame('открыто (Front door, changed 3 hours ago)', $this->f->reading($r));
     }
 
+    public function test_relative_time_is_english_whatever_the_app_locale(): void
+    {
+        $previous = \Carbon\Carbon::getLocale();
+        \Carbon\Carbon::setLocale('ru');
+        CarbonImmutable::setLocale('ru');
+
+        try {
+            $r = new Reading(new EntityRef('t', 'sensor.t'),
+                new EntityState('sensor.t', '14', ['unit_of_measurement' => '°C'], new \DateTimeImmutable('2026-12-12T09:00:00+00:00')));
+
+            $this->assertSame('14 °C, changed 1 hour ago', $this->f->reading($r));
+        } finally {
+            \Carbon\Carbon::setLocale($previous);
+            CarbonImmutable::setLocale($previous);
+        }
+    }
+
     public function test_stale_reading_says_it_is_the_last_word(): void
     {
         $r = new Reading(new EntityRef('t', 'sensor.t'), new EntityState('sensor.t', '21.5', ['unit_of_measurement' => '°C']),

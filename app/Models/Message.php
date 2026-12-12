@@ -39,6 +39,7 @@ class Message extends Model
     public const SOURCE_GOAL         = 'goal_focus';
     public const SOURCE_MESSENGER    = 'messenger';
     public const SOURCE_AGENT        = 'agent';
+    public const SOURCE_HOME         = 'home';
 
     /**
      * Message kind markers, stored in metadata['kind'].
@@ -56,6 +57,12 @@ class Message extends Model
      *                   continue instructions, cycle-prompt impulses, a pool
      *                   payload made only of synthetic sources. Never starts one.
      *   KIND_RECAP    — a compaction recap. Starts a (synthetic) episode.
+     *   KIND_AMBIENT  — something the agent's surroundings reported on their own
+     *                   (a door opened, the temperature moved): information, but
+     *                   not addressed to the agent. Never starts an episode, and
+     *                   unlike KIND_CONTINUE is never dropped as empty — the event
+     *                   happened whether or not the agent answered it. A call
+     *                   that should wake the agent (smoke, a leak) is KIND_INPUT.
      *
      * Absence of a kind marker means KIND_INPUT. A forgotten entry point then
      * only makes episodes smaller than ideal — the old behaviour. The opposite
@@ -65,6 +72,7 @@ class Message extends Model
     public const KIND_INPUT    = 'input';
     public const KIND_CONTINUE = 'continue';
     public const KIND_RECAP    = 'recap';
+    public const KIND_AMBIENT  = 'ambient';
 
     /**
      * Non-user kinds:
@@ -187,13 +195,24 @@ class Message extends Model
     }
 
     /**
-     * Whether this message opens a new episode: a user-role row that is not
-     * the agent's own continuation. Recaps count — they open the window after
-     * a fold.
+     * Whether this message opens a new episode: a user-role row that is neither
+     * the agent's own continuation nor ambient background. Recaps count — they
+     * open the window after a fold.
      */
     public function isEpisodeHead(): bool
     {
-        return $this->role === 'user' && $this->getKind() !== self::KIND_CONTINUE;
+        return $this->role === 'user'
+            && !in_array($this->getKind(), [self::KIND_CONTINUE, self::KIND_AMBIENT], true);
+    }
+
+    /**
+     * Whether this is the agent's own continuation instruction ("Continue",
+     * cycle prompts) — a user-role row that carries no information of its own,
+     * so a cycle it opened and the agent left empty can be dropped from context.
+     */
+    public function isContinuation(): bool
+    {
+        return $this->role === 'user' && $this->getKind() === self::KIND_CONTINUE;
     }
 
     /**

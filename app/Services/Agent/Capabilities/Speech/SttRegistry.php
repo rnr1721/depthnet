@@ -2,40 +2,29 @@
 
 namespace App\Services\Agent\Capabilities\Speech;
 
-use App\Contracts\Agent\Capabilities\CapabilityProviderInterface;
 use App\Services\Agent\Capabilities\AbstractCapabilityRegistry;
-use App\Services\Agent\Capabilities\Speech\Drivers\BrowserSttProvider;
-use App\Services\Agent\Capabilities\Speech\Drivers\OpenAiCompatibleSttProvider;
 
 /**
  * Registry for speech-to-text providers.
  *
- * Add a match arm when adding a driver. Populated in AiServiceProvider next to
- * VisionRegistry and EmbeddingRegistry.
+ * Drivers are tagged 'stt.drivers' in AiServiceProvider.
  */
 class SttRegistry extends AbstractCapabilityRegistry
 {
-    protected function getCapabilityType(): string
+    public const CAPABILITY = 'stt';
+
+    public function getCapability(): string
     {
-        return 'stt';
+        return self::CAPABILITY;
     }
 
-    /**
-     * @param  string               $driverName
-     * @param  array<string, mixed> $config
-     */
-    protected function instantiate(string $driverName, array $config): CapabilityProviderInterface
+    public function getLabel(): string
     {
-        return match ($driverName) {
-            'browser' => new BrowserSttProvider($config),
-            'openai_compatible' => new OpenAiCompatibleSttProvider(
-                $this->http,
-                $this->logger,
-                $config
-            ),
-            default => throw new \InvalidArgumentException(
-                "No instantiation logic for STT driver '{$driverName}'."
-            ),
-        };
+        return 'Speech-to-Text';
+    }
+
+    public function getDescription(): string
+    {
+        return 'Turns spoken audio into text the agent can perceive.';
     }
 }

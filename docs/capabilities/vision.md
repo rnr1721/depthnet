@@ -145,7 +145,7 @@ The newest *Images stay visible for* such rows send real images. Older ones are
 replaced in the text by a trace:
 
 ```
-[cat.jpg — seen earlier]
+[cat.jpg — shown earlier, no longer attached]
 A tabby cat asleep on a windowsill…   ← only when "describe" is on and a description exists
 ```
 
@@ -299,6 +299,7 @@ source path) and that DOMPurify allows `<details>`/`<summary>`.
 app/Services/Agent/Capabilities/Vision/
   VisionService.php
   VisionRegistry.php
+  VisionTester.php                   — the Test button (red image → "red")
   ImageNormalizer.php
   VisionImageStore.php               — native: image files + message references
   NativeImageIntake.php              — native: tools/messenger hand images in here

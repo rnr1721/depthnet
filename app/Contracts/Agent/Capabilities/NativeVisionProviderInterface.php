@@ -27,7 +27,7 @@ interface NativeVisionProviderInterface extends VisionProviderInterface
     public function visibleTurns(): int;
 
     /**
-     * AGED_PLACEHOLDER — "[cat.jpg — seen earlier]", no extra calls.
+     * AGED_PLACEHOLDER — "[cat.jpg — shown earlier, no longer attached]", no extra calls.
      * AGED_DESCRIBE    — a description from the preset's own model, generated
      *                    once and cached on the message.
      */

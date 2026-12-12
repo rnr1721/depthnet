@@ -2,39 +2,29 @@
 
 namespace App\Services\Agent\Capabilities\Embedding;
 
-use App\Contracts\Agent\Capabilities\CapabilityProviderInterface;
 use App\Services\Agent\Capabilities\AbstractCapabilityRegistry;
-use App\Services\Agent\Capabilities\Embedding\Drivers\NovitaEmbeddingProvider;
 
 /**
  * Registry for embedding capability providers.
  *
- * Register new drivers here as they become available.
- * The registry is populated in EmbeddingServiceProvider::boot().
+ * Drivers are tagged 'embedding.drivers' in AiServiceProvider.
  */
 class EmbeddingRegistry extends AbstractCapabilityRegistry
 {
-    protected function getCapabilityType(): string
+    public const CAPABILITY = 'embedding';
+
+    public function getCapability(): string
     {
-        return 'embedding';
+        return self::CAPABILITY;
     }
 
-    /**
-     * Instantiate the correct provider class for the given driver name.
-     * Add a new match arm when adding a new embedding driver.
-     *
-     * @param  string               $driverName
-     * @param  array<string, mixed> $config
-     */
-    protected function instantiate(string $driverName, array $config): CapabilityProviderInterface
+    public function getLabel(): string
     {
-        return match ($driverName) {
-            'novita' => new NovitaEmbeddingProvider($this->http, $this->logger, $config),
-            // 'openai' => new OpenAiEmbeddingProvider($this->http, $this->logger, $config),
-            // 'cohere' => new CohereEmbeddingProvider($this->http, $this->logger, $config),
-            default  => throw new \InvalidArgumentException(
-                "No instantiation logic for embedding driver '{$driverName}'."
-            ),
-        };
+        return 'Embedding';
+    }
+
+    public function getDescription(): string
+    {
+        return 'Converts text into dense vectors for semantic memory search.';
     }
 }

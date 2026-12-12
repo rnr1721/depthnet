@@ -60,7 +60,11 @@ class CommandInstructionBuilder implements CommandInstructionBuilderInterface
             $instructions .= "Command: {$plugin->getName()}\n";
             $instructions .= "Description: {$plugin->getDescription($config)}\n";
 
-            $pluginInstructions = $plugin->getInstructions($config);
+            // Optional hook, mirror of ToolSchemaBuilder's getToolSchemaForContext():
+            // for plugins whose instructions depend on preset DATA, not just config.
+            $pluginInstructions = method_exists($plugin, 'getInstructionsForContext')
+                ? $plugin->getInstructionsForContext($entry['context'])
+                : $plugin->getInstructions($config);
             if (!empty($pluginInstructions)) {
                 $instructions .= implode("\n", $pluginInstructions) . "\n";
             }

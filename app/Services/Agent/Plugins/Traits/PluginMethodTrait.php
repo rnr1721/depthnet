@@ -19,7 +19,7 @@ trait PluginMethodTrait
         // Lifecycle / dispatch
         'execute', 'hasMethod', 'callMethod', 'getAvailableMethods',
         // Optional hooks
-        'registerShortcodes', 'getToolSchema', 'getToolSchemaForContext',
+        'registerShortcodes', 'getToolSchema', 'getToolSchemaForContext', 'getInstructionsForContext',
         // UI / formatting
         'getMergeSeparator', 'getSelfClosingTags',
         'getCustomSuccessMessage', 'getCustomErrorMessage',

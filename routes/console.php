@@ -30,3 +30,12 @@ Schedule::command('contract:tick')
     ->runInBackground();
 
 Schedule::command('wake:dispatch')->everyMinute()->withoutOverlapping();
+
+// Home events: what changed in the house since the last pass (smoke wakes the
+// agent; doors and windows arrive as background notes if the preset asks for
+// them). Presets with the Home capability and events on; one minute is the
+// ceiling on latency — `home:poll --loop --interval=15` under supervisor for less.
+Schedule::command('home:poll')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->runInBackground();

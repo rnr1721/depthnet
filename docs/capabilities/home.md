@@ -2,7 +2,7 @@
 
 The Home capability connects a preset to a smart-home hub — Home Assistant today — so the agent can read sensors and look through cameras. It is infrastructure: the hub, the token, which entities the agent may see, and the thresholds that decide what is worth an alert.
 
-> Status: the capability, `HomeService` and the **Home plugin** with `[[home_alerts]]` are in place. Events (the house waking the agent on its own) and a `[[home_state]]` placeholder come next.
+> Status: the capability, `HomeService`, the **Home plugin** with `[[home_alerts]]`, and **events** are in place. A `[[home_state]]` placeholder and event snapshots come next.
 
 ## Setup (Home Assistant)
 
@@ -36,6 +36,7 @@ Coming from the local `HomePlugin`: the core plugin has the same name and comman
 [home state]front_door, temp[/home]             readings with their age; STALE / SUSPECT when not to be trusted
 [home history]temp | 24h[/home]                 range, flat / step / trend against sensor noise, gaps as UNKNOWN
 [home alerts][/home]                            dead sensors, low batteries, doors and windows left open
+[home events][/home]                            what happened since you last asked; [home events]6h[/home] for a window
 [home ack]mom_motion | 3d | note[/home]         "the human knows": quiet until then, cleared when the problem is gone
 [home turn]livingroom | left 0.5[/home]         bounded nudge (always stopped), "home", or a saved position
 ```
@@ -43,6 +44,29 @@ Coming from the local `HomePlugin`: the core plugin has the same name and comman
 `[[home_alerts]]` in the system prompt: the same alerts, cached for a minute. **Empty means checked and fine.** When the hub cannot be reached it says so — the house was not checked — and that is never cached.
 
 The tool schema and the command instructions list the preset's real camera and sensor names (via `getToolSchemaForContext()` / `getInstructionsForContext()`).
+
+## Events: the house speaks first
+
+`home:poll` runs every minute (registered in `routes/console.php`, so the existing `laravel-schedule` supervisor program runs it). For lower latency run `php artisan home:poll --loop --interval=15` under supervisor instead.
+
+Each pass compares the hub's states with the previous pass and sorts every change:
+
+| Change | What happens |
+|---|---|
+| Something in **Wake on** switches on (by default: smoke, gas, moisture, carbon monoxide, safety — by device class or alias) | A normal input row "[Home] Needs attention now: …", and the agent is **woken** (deferred and retried if it is mid-cycle). Never held by quiet hours. |
+| The same clears | A background note |
+| A door, window or other contact | A background note — only with **Events = All** |
+| Motion, presence | Ignored, unless "Motion as background notes" |
+| A number (temperature, humidity) | Ignored — that is what `[home history]` is for |
+| A device going unavailable / coming back | Ignored here — `[[home_alerts]]` reports it |
+
+**Background notes** are `KIND_AMBIENT` rows: information, not a question. They never wake the agent, never split the episode it is in, and are never dropped from context as empty. Consecutive notes are glued into one row until the agent's next turn — a door opening twelve times is one note. Not written in **Wake only** mode or during **quiet hours**; `[home events]` still shows them.
+
+A change that comes and goes between two passes (open, then closed within the minute) is not lost: the hub's `last_changed` moved, and it is reported as "changed and came back".
+
+Pool mode: background notes collect in one pool item named `home`; a waking event flushes the pool into a turn, as the messenger does.
+
+The first pass, and every newly added sensor, is a silent baseline: switching events on does not replay the past. `home:poll --reset` takes a fresh baseline.
 
 ## What Test checks
 
@@ -90,6 +114,9 @@ app/Services/Agent/Capabilities/Home/
   Camera/                            — SettleWaiter, SleeperInterface
   Ptz/                               — PtzResolverInterface, ReolinkPtzResolver
   Format/                            — HomeFormatter (all agent-facing text), BinaryLabels
+  Events/                            — HomePoller, EventDetector, HomeEventRouter, classifiers, EventLog
+app/Contracts/Agent/Wake/PresetWakerInterface.php — wake now, or later if busy (app/Services/Agent/Wake/PresetWaker.php)
+app/Console/Commands/HomePollCommand.php          — home:poll
   HomeException.php                  — normalized failure reasons, scrubbed messages
   Config/EntityMapParser.php         — alias=entity | hints
   DTO/                               — EntityState, CameraFrame, HomeInfo, EntityRef, HomeSettings

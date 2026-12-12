@@ -9,6 +9,7 @@ use App\Contracts\Agent\PlaceholderServiceInterface;
 use App\Contracts\Agent\ShortcodeScopeResolverServiceInterface;
 use App\Services\Agent\Capabilities\Home\DTO\CameraFrame;
 use App\Services\Agent\Capabilities\Home\DTO\HomeSettings;
+use App\Services\Agent\Capabilities\Home\Events\EventLog;
 use App\Services\Agent\Capabilities\Home\Format\HomeFormatter;
 use App\Services\Agent\Capabilities\Home\HomeException;
 use App\Services\Agent\Capabilities\Home\Memory\AckStore;
@@ -19,6 +20,7 @@ use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
 use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
 use Illuminate\Contracts\Cache\Repository as Cache;
+use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -65,6 +67,8 @@ class HomePlugin implements CommandPluginInterface
         protected ShortcodeScopeResolverServiceInterface $scopeResolver,
         protected Cache $cache,
         protected LoggerInterface $logger,
+        protected EventLog $events,
+        protected ClockInterface $clock,
     ) {
     }
 
@@ -103,7 +107,7 @@ class HomePlugin implements CommandPluginInterface
 
     public function getSelfClosingTags(): array
     {
-        return ['list', 'alerts'];
+        return ['list', 'alerts', 'events'];
     }
 
     public function canBeMerged(): bool
@@ -245,6 +249,37 @@ class HomePlugin implements CommandPluginInterface
             $this->cache->forget(self::ALERTS_KEY . $context->preset->getId());
 
             return $this->formatter->alerts($report);
+        });
+    }
+
+    /**
+     * [home events][/home]       what happened since you last asked (marks it seen)
+     * [home events]6h[/home]     everything in the last 6 hours
+     *
+     * Includes changes that were not written into the conversation (quiet
+     * hours, "wake only" mode).
+     */
+    public function events(string $content, PluginExecutionContext $context): string
+    {
+        return $this->run($context, function () use ($content, $context) {
+            $presetId = (int) $context->preset->getId();
+            $now      = $this->clock->now()->getTimestamp();
+            $span     = trim($content);
+
+            if ($span !== '') {
+                $seconds = $this->span($span);
+                if ($seconds === null) {
+                    throw new HomeException(HomeException::USAGE, 'a window like "6h" or "2d", or empty for "since I last looked"');
+                }
+                return $this->formatter->events($this->events->since($presetId, $now - $seconds), 'Nothing happened in that window.');
+            }
+
+            $events = $this->events->since($presetId, $this->events->seenUntil($presetId));
+            if ($events !== []) {
+                $this->events->markSeen($presetId, max(array_map(fn ($e) => $e->at, $events)));
+            }
+
+            return $this->formatter->events($events);
         });
     }
 
@@ -396,6 +431,7 @@ class HomePlugin implements CommandPluginInterface
             'Read several / all:      [home state]front_door, livingroom_temp[/home]  ·  [home state][/home]',
             'What changed:            [home history]livingroom_temp | 24h[/home]   (1h–10d; range, flat/step/trend, gaps; up to 5 sensors)',
             'What needs attention:    [home alerts][/home]   (dead sensors, low batteries, things left open)',
+            'What happened:           [home events][/home]   (changes since you last asked)  ·  [home events]6h[/home]',
             'The human already knows: [home ack]mom_motion | 3d | will change the battery on Saturday[/home]',
             '                         (the alert stays visible but quiet; loud again when time is up; "| off" undoes)',
             'What is available:       [home list][/home]   (cameras with what they see, PTZ position and saved positions)',
@@ -419,14 +455,15 @@ class HomePlugin implements CommandPluginInterface
         $turn    = $s?->allowTurn ?? true;
         $max     = $s?->maxTurnSeconds ?? 3.0;
         $methods = $turn
-            ? ['look', 'turn', 'state', 'history', 'alerts', 'ack', 'list']
-            : ['look', 'state', 'history', 'alerts', 'ack', 'list'];
+            ? ['look', 'turn', 'state', 'history', 'alerts', 'events', 'ack', 'list']
+            : ['look', 'state', 'history', 'alerts', 'events', 'ack', 'list'];
 
         $content = 'look: camera name, optionally "| question" (e.g. "livingroom | is anyone there?"). '
             . 'state: sensor name(s), comma-separated, or empty for all; a value marked STALE is the last '
             . 'report of a silent sensor, not the current state. alerts, list: leave empty. '
             . 'history: "sensor[, sensor] | 24h" (1h–10d) — what changed: range, flat/step/trend against '
             . 'the sensor noise, gaps with no data. '
+            . 'events: empty for what happened since you last asked, or a window like "6h". '
             . 'ack: "alias | 3d | note" when the human already knows about an alert (quiet, not hidden; '
             . 'loud again when time is up), "alias | off" to undo, empty to list.';
         if ($turn) {

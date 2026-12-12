@@ -82,7 +82,7 @@ class HomePluginTest extends TestCase
         $methods = $this->plugin()->getAvailableMethods();
         sort($methods);
 
-        $this->assertSame(['ack', 'alerts', 'history', 'list', 'look', 'state', 'turn'], $methods);
+        $this->assertSame(['ack', 'alerts', 'events', 'history', 'list', 'look', 'state', 'turn'], $methods);
     }
 
     public function test_instructions_and_schema_name_the_presets_aliases(): void
@@ -190,6 +190,18 @@ class HomePluginTest extends TestCase
         $this->assertStringContainsString('battery 9%', ($this->placeholder)());
     }
 
+    public function test_events_since_last_look_then_nothing(): void
+    {
+        $log  = new \App\Services\Agent\Capabilities\Home\Events\EventLog($this->cache);
+        $door = new \App\Services\Agent\Capabilities\Home\DTO\EntityRef('door', 'binary_sensor.door', 'closed', 'open');
+        $log->append(3, [new \App\Services\Agent\Capabilities\Home\Events\HomeEvent($door, 'off', 'on', CarbonImmutable::now()->getTimestamp() - 60, route: 'ambient')]);
+        $plugin = $this->plugin();
+
+        $this->assertStringContainsString('- door: open at', $plugin->events('', $this->context()));
+        $this->assertSame('Nothing happened since you last looked.', $plugin->events('', $this->context()));
+        $this->assertStringContainsString('door: open', $plugin->events('6h', $this->context()), 'a window shows it again');
+    }
+
     public function test_placeholder_is_empty_without_the_capability(): void
     {
         $this->available = false;
@@ -261,6 +273,8 @@ class HomePluginTest extends TestCase
             $scopes,
             $this->cache,
             new NullLogger(),
+            new \App\Services\Agent\Capabilities\Home\Events\EventLog($this->cache),
+            $clock,
         );
     }
 }

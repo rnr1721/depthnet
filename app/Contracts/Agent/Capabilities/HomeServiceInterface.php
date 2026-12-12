@@ -7,6 +7,7 @@ use App\Services\Agent\Capabilities\Home\DTO\Ack;
 use App\Services\Agent\Capabilities\Home\DTO\AlertReport;
 use App\Services\Agent\Capabilities\Home\DTO\CameraShot;
 use App\Services\Agent\Capabilities\Home\DTO\CamerasReport;
+use App\Services\Agent\Capabilities\Home\DTO\EntityState;
 use App\Services\Agent\Capabilities\Home\DTO\HomeSettings;
 use App\Services\Agent\Capabilities\Home\DTO\ReadingsReport;
 use App\Services\Agent\Capabilities\Home\DTO\TurnResult;
@@ -32,6 +33,15 @@ interface HomeServiceInterface
      * Null when the capability is not configured or not active.
      */
     public function settings(AiPreset $preset): ?HomeSettings;
+
+    /**
+     * Raw states of every entity the hub knows — for event detection, which
+     * compares them with the previous poll.
+     *
+     * @return array<string, EntityState>
+     * @throws HomeException
+     */
+    public function states(AiPreset $preset): array;
 
     /** @throws HomeException */
     public function cameras(AiPreset $preset): CamerasReport;

@@ -106,6 +106,7 @@ use App\Contracts\Agent\VectorMemory\DefragServiceInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryExporterInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryFactoryInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryImporterInterface;
+use App\Contracts\Agent\Wake\PresetWakerInterface;
 use App\Contracts\Agent\Wake\WakeScheduleServiceInterface;
 use App\Contracts\Agent\Workspace\WorkspaceServiceInterface;
 use App\Contracts\Chat\PresetAccessServiceInterface;
@@ -132,6 +133,11 @@ use App\Services\Agent\Capabilities\Home\Alerts\UnavailableDetector;
 use App\Services\Agent\Capabilities\Home\Camera\LaravelSleeper;
 use App\Services\Agent\Capabilities\Home\Camera\SleeperInterface;
 use App\Services\Agent\Capabilities\Home\Drivers\HomeAssistantProvider;
+use App\Services\Agent\Capabilities\Home\Events\DefaultClassifier;
+use App\Services\Agent\Capabilities\Home\Events\HomeEventRouter;
+use App\Services\Agent\Capabilities\Home\Events\MotionClassifier;
+use App\Services\Agent\Capabilities\Home\Events\UnavailableClassifier;
+use App\Services\Agent\Capabilities\Home\Events\WakeOnClassifier;
 use App\Services\Agent\Capabilities\Home\Format\HomeFormatter;
 use App\Services\Agent\Capabilities\Home\HomeService;
 use App\Services\Agent\Capabilities\Home\Ptz\PtzResolverInterface;
@@ -321,6 +327,7 @@ use App\Services\Agent\VectorMemory\VectorMemoryExporter;
 use App\Services\Agent\VectorMemory\VectorMemoryFactory;
 use App\Services\Agent\VectorMemory\VectorMemoryImporter;
 use App\Services\Agent\VectorMemory\VectorMemoryService;
+use App\Services\Agent\Wake\PresetWaker;
 use App\Services\Agent\Wake\WakeScheduleService;
 use App\Services\Agent\Workspace\WorkspaceService;
 use App\Services\Chat\PresetAccessService;
@@ -762,6 +769,16 @@ class AiServiceProvider extends ServiceProvider
 
         $this->app->when(HomeService::class)->needs('$detectors')->giveTagged('home.alert_detectors');
         $this->app->singleton(HomeServiceInterface::class, HomeService::class);
+
+        // Events: what each change is. First answer wins (see EventClassifierInterface).
+        $this->app->tag([
+            UnavailableClassifier::class,
+            WakeOnClassifier::class,
+            MotionClassifier::class,
+            DefaultClassifier::class,
+        ], 'home.event_classifiers');
+        $this->app->when(HomeEventRouter::class)->needs('$classifiers')->giveTagged('home.event_classifiers');
+        $this->app->bind(PresetWakerInterface::class, PresetWaker::class);
 
         $this->app->when(HomeFormatter::class)->needs('$timezone')->giveConfig('app.timezone', 'UTC');
         $this->app->singleton(HomeFormatter::class);

@@ -152,4 +152,16 @@ class CapabilityWiringTest extends TestCase
 
         $this->assertInstanceOf(\App\Services\Agent\Plugins\HomePlugin::class, $plugin);
     }
+
+    public function test_home_poller_resolves_with_tagged_classifiers(): void
+    {
+        $this->app->make(\App\Services\Agent\Capabilities\Home\Events\HomePoller::class);
+        $router = $this->app->make(\App\Services\Agent\Capabilities\Home\Events\HomeEventRouter::class);
+
+        $classifiers = (fn () => $this->classifiers)->call($router);
+        $this->assertSame(
+            ['UnavailableClassifier', 'WakeOnClassifier', 'MotionClassifier', 'DefaultClassifier'],
+            array_map('class_basename', $classifiers),
+        );
+    }
 }

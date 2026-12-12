@@ -26,7 +26,45 @@ final class HomeSettings
         public readonly float $maxTurnSeconds = 3.0,
         public readonly float $maxSettleSeconds = 15.0,
         public readonly bool $snapshotAfterTurn = true,
+        public readonly string $eventsMode = self::EVENTS_WAKE,
+        public readonly array $wakeOn = self::DEFAULT_WAKE_ON,
+        public readonly ?array $quietHours = null,
+        public readonly bool $motionEvents = false,
     ) {
+    }
+
+    /** No events at all. */
+    public const EVENTS_OFF  = 'off';
+    /** Only what should wake the agent (smoke, leak, …). The default. */
+    public const EVENTS_WAKE = 'wake';
+    /** Also background changes (doors, windows) as ambient rows. */
+    public const EVENTS_ALL  = 'all';
+
+    public const DEFAULT_WAKE_ON = ['smoke', 'gas', 'moisture', 'carbon_monoxide', 'safety'];
+
+    /** Whether a time (minutes since local midnight) falls into the quiet hours. */
+    public function isQuiet(int $minuteOfDay): bool
+    {
+        if ($this->quietHours === null) {
+            return false;
+        }
+        [$from, $to] = $this->quietHours;
+
+        return $from <= $to
+            ? $minuteOfDay >= $from && $minuteOfDay < $to
+            : $minuteOfDay >= $from || $minuteOfDay < $to;   // over midnight
+    }
+
+    /** "23:00-07:00" → [1380, 420]; null when empty or unreadable. */
+    public static function parseQuietHours(string $raw): ?array
+    {
+        if (!preg_match('/^\s*(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})\s*$/u', $raw, $m)) {
+            return null;
+        }
+        $from = (int) $m[1] * 60 + (int) $m[2];
+        $to   = (int) $m[3] * 60 + (int) $m[4];
+
+        return $from < 1440 && $to < 1440 && $from !== $to ? [$from, $to] : null;
     }
 
     /**
@@ -48,6 +86,13 @@ final class HomeSettings
             maxTurnSeconds:    $num('max_turn_seconds', 3, 0.2, 5),
             maxSettleSeconds:  $num('max_settle_seconds', 15, 2, 30),
             snapshotAfterTurn: (bool) ($config['snapshot_after_turn'] ?? true),
+            eventsMode:        in_array($config['events_mode'] ?? null, [self::EVENTS_OFF, self::EVENTS_WAKE, self::EVENTS_ALL], true)
+                ? $config['events_mode'] : self::EVENTS_WAKE,
+            wakeOn:            isset($config['wake_on'])
+                ? array_values(array_filter(array_map(fn ($x) => mb_strtolower(trim($x)), preg_split('/[\s,]+/', (string) $config['wake_on']) ?: [])))
+                : self::DEFAULT_WAKE_ON,
+            quietHours:        self::parseQuietHours((string) ($config['quiet_hours'] ?? '')),
+            motionEvents:      (bool) ($config['motion_events'] ?? false),
         );
     }
 

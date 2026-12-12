@@ -14,6 +14,7 @@ use App\Services\Agent\Capabilities\Home\DTO\Reading;
 use App\Services\Agent\Capabilities\Home\DTO\ReadingsReport;
 use App\Services\Agent\Capabilities\Home\DTO\TurnCommand;
 use App\Services\Agent\Capabilities\Home\DTO\TurnResult;
+use App\Services\Agent\Capabilities\Home\Events\HomeEvent;
 use App\Services\Agent\Capabilities\Home\History\HistoryReport;
 use App\Services\Agent\Capabilities\Home\History\HistorySummary;
 use App\Services\Agent\Capabilities\Home\History\Verdict;
@@ -442,6 +443,59 @@ class HomeFormatter
         $age = $p->ageMinutes === null ? 'age unknown' : $this->hours($p->ageMinutes / 60) . ' old';
 
         return 'pan ' . ($p->pan ?? '?') . ', tilt ' . ($p->tilt ?? '?') . " ({$age})";
+    }
+
+    // ── Events ───────────────────────────────────────────────────────────────
+
+    /** @param list<HomeEvent> $events */
+    public function wakeMessage(array $events): string
+    {
+        return "[Home] Needs attention now:\n" . $this->eventLines($events);
+    }
+
+    /** @param list<HomeEvent> $events */
+    public function ambientMessage(array $events): string
+    {
+        return "[Home] Background — not addressed to you; act only if it matters:\n" . $this->ambientLines($events);
+    }
+
+    /** @param list<HomeEvent> $events */
+    public function ambientLines(array $events): string
+    {
+        return $this->eventLines($events);
+    }
+
+    /** @param list<HomeEvent> $events */
+    public function events(array $events, string $empty = 'Nothing happened since you last looked.'): string
+    {
+        return $events === [] ? $empty : $this->eventLines($events);
+    }
+
+    /** @param list<HomeEvent> $events */
+    protected function eventLines(array $events): string
+    {
+        return implode("\n", array_map(fn (HomeEvent $e) => '- ' . $this->event($e), $events));
+    }
+
+    public function event(HomeEvent $e): string
+    {
+        $label = fn (string $s) => BinaryLabels::label($e->ref, $e->deviceClass, $s);
+        $mark  = $e->route === HomeEvent::WAKE ? '⚠ ' : '';
+        $when  = $this->clock($e->at);
+
+        if ($e->bounced) {
+            return "{$mark}{$e->ref->alias}: {$label($e->to)} again — it changed and came back (last change {$when})";
+        }
+
+        return "{$mark}{$e->ref->alias}: {$label($e->to)} at {$when} (was {$label($e->from)})";
+    }
+
+    /** Minutes since local midnight, for quiet hours. */
+    public function minuteOfDay(int $ts): int
+    {
+        $t = $this->local((new \DateTimeImmutable())->setTimestamp($ts));
+
+        return (int) $t->format('G') * 60 + (int) $t->format('i');
     }
 
     // ── Units ────────────────────────────────────────────────────────────────

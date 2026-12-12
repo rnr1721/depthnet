@@ -95,6 +95,40 @@ trait ProvidesHomeFields
                 'label'       => 'Snapshot after turning',
                 'required'    => false,
             ],
+            'events_mode' => [
+                'type'        => 'select',
+                'label'       => 'Events',
+                'description' => 'What the house tells the agent on its own (checked every minute). '
+                    . '"Wake only": smoke, leaks and the like wake the agent. "All": door and window changes '
+                    . 'also arrive, quietly, as background notes — they never wake it.',
+                'options'     => [
+                    HomeSettings::EVENTS_WAKE => 'Wake only (default)',
+                    HomeSettings::EVENTS_ALL  => 'All',
+                    HomeSettings::EVENTS_OFF  => 'Off',
+                ],
+                'required'    => false,
+            ],
+            'wake_on' => [
+                'type'        => 'text',
+                'label'       => 'Wake on',
+                'description' => 'Device classes or aliases whose switching on wakes the agent, comma-separated.',
+                'placeholder' => implode(', ', HomeSettings::DEFAULT_WAKE_ON),
+                'required'    => false,
+            ],
+            'quiet_hours' => [
+                'type'        => 'text',
+                'label'       => 'Quiet hours',
+                'description' => 'e.g. 23:00-07:00. Background notes are not written then (still in [home events]); '
+                    . 'waking events still wake.',
+                'placeholder' => '23:00-07:00',
+                'required'    => false,
+            ],
+            'motion_events' => [
+                'type'        => 'checkbox',
+                'label'       => 'Motion as background notes',
+                'description' => 'Motion and presence sensors change all the time; off by default.',
+                'required'    => false,
+            ],
         ];
     }
 
@@ -112,6 +146,10 @@ trait ProvidesHomeFields
             'max_turn_seconds'    => 3,
             'max_settle_seconds'  => 15,
             'snapshot_after_turn' => true,
+            'events_mode'         => HomeSettings::EVENTS_WAKE,
+            'wake_on'             => implode(', ', HomeSettings::DEFAULT_WAKE_ON),
+            'quiet_hours'         => '',
+            'motion_events'       => false,
         ];
     }
 
@@ -143,6 +181,11 @@ trait ProvidesHomeFields
                 }
                 $aliases[$alias] = $field;
             }
+        }
+
+        $quiet = trim((string) ($config['quiet_hours'] ?? ''));
+        if ($quiet !== '' && HomeSettings::parseQuietHours($quiet) === null) {
+            $errors['quiet_hours'] = 'Expected HH:MM-HH:MM, e.g. 23:00-07:00.';
         }
 
         return $errors;

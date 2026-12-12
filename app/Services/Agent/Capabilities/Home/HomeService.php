@@ -84,6 +84,11 @@ class HomeService implements HomeServiceInterface
         }
     }
 
+    public function states(AiPreset $preset): array
+    {
+        return $this->provider($preset)->states();
+    }
+
     // ── Overview ─────────────────────────────────────────────────────────────
 
     public function cameras(AiPreset $preset): CamerasReport

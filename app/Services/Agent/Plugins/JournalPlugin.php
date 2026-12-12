@@ -5,6 +5,7 @@ namespace App\Services\Agent\Plugins;
 use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\Journal\JournalServiceInterface;
 use App\Contracts\Agent\Search\SearchDateParserInterface;
+use App\Services\Agent\Journal\JournalService;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
@@ -176,7 +177,7 @@ class JournalPlugin implements CommandPluginInterface
                             '"type | summary" or',
                             '"type | summary | details" or',
                             '"type | summary | details | outcome:success".',
-                            'Types: action, decision, interaction, error, observation, event.',
+                            'Types: ' . implode(', ', JournalService::TYPES) . '.',
                             'Example: "interaction | Eugeny introduced himself as viking | told me his name | outcome:success".',
                             'recent: number of entries to return (default 10).',
                             $searchDesc,

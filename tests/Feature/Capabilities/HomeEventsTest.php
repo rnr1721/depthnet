@@ -25,11 +25,19 @@ use Mockery;
 use Tests\TestCase;
 
 /**
- * Events into the conversation, against a real messages table (sqlite in
- * memory — the full migrations are MySQL-specific, so only this table).
+ * Events into the conversation, against a real messages table.
+ *
+ * The table lives on a connection of its own, an in-memory sqlite defined
+ * here at runtime. Never the default connection: in Docker the environment
+ * says DB_CONNECTION=mysql, which phpunit.xml does not override, and a cached
+ * config would ignore phpunit.xml anyway. An earlier version of this test
+ * used the default connection and tried to drop the production `messages`
+ * table in tearDown — only a foreign key stopped it.
  */
 class HomeEventsTest extends TestCase
 {
+    private const DB = 'home_events_test';
+
     private AiPreset $preset;
     private $pool;
     private $waker;
@@ -42,7 +50,20 @@ class HomeEventsTest extends TestCase
         parent::setUp();
         CarbonImmutable::setTestNow('2026-12-12T10:00:00+00:00');
 
-        Schema::create('messages', function ($t) {
+        config(['database.connections.' . self::DB => [
+            'driver'                  => 'sqlite',
+            'database'                => ':memory:',
+            'prefix'                  => '',
+            'foreign_key_constraints' => false,
+        ]]);
+        $db = $this->app['db']->connection(self::DB);
+        // Refuse to touch anything that is not a throwaway in-memory sqlite.
+        if ($db->getDriverName() !== 'sqlite' || $db->getDatabaseName() !== ':memory:') {
+            $this->fail('HomeEventsTest must run on an in-memory sqlite connection, got '
+                . $db->getDriverName() . ' / ' . $db->getDatabaseName());
+        }
+
+        Schema::connection(self::DB)->create('messages', function ($t) {
             $t->id();
             $t->string('role');
             $t->longText('content')->nullable();
@@ -72,7 +93,8 @@ class HomeEventsTest extends TestCase
     protected function tearDown(): void
     {
         CarbonImmutable::setTestNow();
-        Schema::dropIfExists('messages');
+        // No drop: the in-memory database disappears with its connection.
+        $this->app['db']->purge(self::DB);
         Mockery::close();
         parent::tearDown();
     }
@@ -84,7 +106,7 @@ class HomeEventsTest extends TestCase
         $r = $this->router()->route($this->preset, $this->settings(), [$this->smoke('off', 'on')]);
 
         $this->assertTrue($r->woke);
-        $row = Message::query()->sole();
+        $row = $this->messages()->sole();
         $this->assertSame(Message::KIND_INPUT, $row->getKind());
         $this->assertSame(Message::SOURCE_HOME, $row->getSource());
         $this->assertTrue($row->isEpisodeHead());
@@ -98,7 +120,7 @@ class HomeEventsTest extends TestCase
         $r = $this->router()->route($this->preset, $this->settings(HomeSettings::EVENTS_ALL), [$this->smoke('on', 'off')]);
 
         $this->assertSame(1, $r->ambient);
-        $this->assertSame(Message::KIND_AMBIENT, Message::query()->sole()->getKind());
+        $this->assertSame(Message::KIND_AMBIENT, $this->messages()->sole()->getKind());
     }
 
     public function test_wake_only_mode_holds_doors_but_logs_them(): void
@@ -106,7 +128,7 @@ class HomeEventsTest extends TestCase
         $r = $this->router()->route($this->preset, $this->settings(), [$this->door('off', 'on')]);
 
         $this->assertSame(1, $r->held);
-        $this->assertSame(0, Message::query()->count());
+        $this->assertSame(0, $this->messages()->count());
         $this->assertCount(1, $this->log->since(3, 0), '[home events] still shows it');
     }
 
@@ -117,16 +139,16 @@ class HomeEventsTest extends TestCase
 
         $router->route($this->preset, $all, [$this->door('off', 'on')]);
         $router->route($this->preset, $all, [$this->door('on', 'off')]);
-        $this->assertSame(1, Message::query()->count());
-        $row = Message::query()->sole();
+        $this->assertSame(1, $this->messages()->count());
+        $row = $this->messages()->sole();
         $this->assertSame(2, substr_count($row->content, '- front_door:'));
         $this->assertCount(2, $row->metadata['home_events']);
         $this->assertFalse($row->isEpisodeHead());
 
         // The agent answered: the next note is a new row.
-        Message::create(['role' => 'assistant', 'content' => 'ok', 'preset_id' => 3, 'metadata' => []]);
+        $this->messages()->create(['role' => 'assistant', 'content' => 'ok', 'preset_id' => 3, 'metadata' => []]);
         $router->route($this->preset, $all, [$this->door('off', 'on')]);
-        $this->assertSame(3, Message::query()->count());
+        $this->assertSame(3, $this->messages()->count());
     }
 
     public function test_quiet_hours_hold_background_but_not_smoke(): void
@@ -137,7 +159,7 @@ class HomeEventsTest extends TestCase
 
         $r = $this->router()->route($this->preset, $settings, [$this->door('off', 'on'), $this->smoke('off', 'on')]);
 
-        $this->assertSame([1, 1, 1], [$r->held, $r->wake, Message::query()->count()]);
+        $this->assertSame([1, 1, 1], [$r->held, $r->wake, $this->messages()->count()]);
     }
 
     public function test_motion_and_numbers_and_dropouts_are_ignored_by_default(): void
@@ -149,7 +171,7 @@ class HomeEventsTest extends TestCase
         $r = $this->router()->route($this->preset, $this->settings(HomeSettings::EVENTS_ALL), [$motion, $temp, $dropout]);
 
         $this->assertSame(3, $r->ignored);
-        $this->assertSame(0, Message::query()->count());
+        $this->assertSame(0, $this->messages()->count());
     }
 
     public function test_pool_mode_appends_and_a_wake_flushes(): void
@@ -161,11 +183,11 @@ class HomeEventsTest extends TestCase
         $router->route($this->preset, $this->settings(HomeSettings::EVENTS_ALL), [$this->door('off', 'on')]);
         $router->route($this->preset, $this->settings(HomeSettings::EVENTS_ALL), [$this->door('on', 'off')]);
         $this->assertSame(2, substr_count($this->poolItems['home'], 'front_door'));
-        $this->assertSame(0, Message::query()->count());
+        $this->assertSame(0, $this->messages()->count());
 
         $router->route($this->preset, $this->settings(HomeSettings::EVENTS_ALL), [$this->smoke('off', 'on')]);
         $this->assertSame([], $this->poolItems, 'flushed');
-        $this->assertStringContainsString('kitchen_smoke', Message::query()->sole()->content);
+        $this->assertStringContainsString('kitchen_smoke', $this->messages()->sole()->content);
     }
 
     // -------------------------------------------------------------------------
@@ -173,10 +195,15 @@ class HomeEventsTest extends TestCase
     private function router(): HomeEventRouter
     {
         return new HomeEventRouter(
-            new Message(), $this->pool, $this->waker, $this->log,
+            (new Message())->setConnection(self::DB), $this->pool, $this->waker, $this->log,
             new HomeFormatter(FactoryImmutable::getDefaultInstance(), 'Europe/Kyiv'),
             [new UnavailableClassifier(), new WakeOnClassifier(), new MotionClassifier(), new DefaultClassifier()],
         );
+    }
+
+    private function messages(): \Illuminate\Database\Eloquent\Builder
+    {
+        return (new Message())->setConnection(self::DB)->newQuery();
     }
 
     private function settings(string $mode = HomeSettings::EVENTS_WAKE): HomeSettings

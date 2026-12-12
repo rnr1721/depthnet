@@ -75,6 +75,15 @@ class HomeService implements HomeServiceInterface
         return $this->registry->isAvailableForPreset($preset);
     }
 
+    public function settings(AiPreset $preset): ?HomeSettings
+    {
+        try {
+            return $this->provider($preset)->settings();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     // ── Overview ─────────────────────────────────────────────────────────────
 
     public function cameras(AiPreset $preset): CamerasReport

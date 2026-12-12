@@ -261,6 +261,7 @@ use App\Services\Agent\Plugins\DocumentManagerPlugin;
 use App\Services\Agent\Plugins\DopaminePlugin;
 use App\Services\Agent\Plugins\GoalPlugin;
 use App\Services\Agent\Plugins\HeartPlugin;
+use App\Services\Agent\Plugins\HomePlugin;
 use App\Services\Agent\Plugins\JournalPlugin;
 use App\Services\Agent\Plugins\KnowledgePlugin;
 use App\Services\Agent\Plugins\McpPlugin;
@@ -895,6 +896,7 @@ class AiServiceProvider extends ServiceProvider
             BeingPlugin::class,
             RhythmPlugin::class,
             MessengerPlugin::class,
+            HomePlugin::class,
         ];
     }
 

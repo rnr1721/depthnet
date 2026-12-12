@@ -2,7 +2,7 @@
 
 The Home capability connects a preset to a smart-home hub — Home Assistant today — so the agent can read sensors and look through cameras. It is infrastructure: the hub, the token, which entities the agent may see, and the thresholds that decide what is worth an alert.
 
-> Status: the capability (connection, settings, **Test**) and `HomeService` (readings, alerts with acknowledgements, history verdicts, snapshots, turning) are in place. The plugin on top of the service, placeholders and events come next. Until then the local `HomePlugin` keeps working as before.
+> Status: the capability, `HomeService` and the **Home plugin** with `[[home_alerts]]` are in place. Events (the house waking the agent on its own) and a `[[home_state]]` placeholder come next.
 
 ## Setup (Home Assistant)
 
@@ -22,6 +22,27 @@ The Home capability connects a preset to a smart-home hub — Home Assistant tod
 The agent sees only aliases. Entity ids, the address and the token stay here.
 
 3. Save, then **Test**.
+
+4. Open the preset → **Plugins → Home** and enable it. The plugin has no settings of its own: everything is in the capability.
+
+Coming from the local `HomePlugin`: the core plugin has the same name and commands, and reads the same caches (acknowledgements, value memory), so the agent loses nothing. Delete `app/Services/Agent/Plugins/Local/HomePlugin.php` — otherwise it overrides the core plugin. Its old fields (URL, token, entity lists) may still sit in the preset's plugin config row; **Reset** the plugin's settings to drop them, then enable it again.
+
+## What the agent gets
+
+```
+[home list][/home]                              cameras (what each sees, PTZ position, saved positions), sensors
+[home look]livingroom[/home]                    a snapshot; native vision gets the picture, otherwise a description
+[home look]livingroom | is it raining?[/home]   with a question for the describer
+[home state]front_door, temp[/home]             readings with their age; STALE / SUSPECT when not to be trusted
+[home history]temp | 24h[/home]                 range, flat / step / trend against sensor noise, gaps as UNKNOWN
+[home alerts][/home]                            dead sensors, low batteries, doors and windows left open
+[home ack]mom_motion | 3d | note[/home]         "the human knows": quiet until then, cleared when the problem is gone
+[home turn]livingroom | left 0.5[/home]         bounded nudge (always stopped), "home", or a saved position
+```
+
+`[[home_alerts]]` in the system prompt: the same alerts, cached for a minute. **Empty means checked and fine.** When the hub cannot be reached it says so — the house was not checked — and that is never cached.
+
+The tool schema and the command instructions list the preset's real camera and sensor names (via `getToolSchemaForContext()` / `getInstructionsForContext()`).
 
 ## What Test checks
 
@@ -57,6 +78,7 @@ One behaviour differs from the plugin: when camera frames arrive but cannot be d
 app/Contracts/Agent/Capabilities/
   HomeProviderInterface.php          — transport contract: ping, states, history, camera, service
   HomeServiceInterface.php           — what the plugin, placeholders and events use
+app/Services/Agent/Plugins/HomePlugin.php — parses commands, delivers pictures, [[home_alerts]]
   FrameSignatureInterface.php        — "did the picture change?"
 app/Services/Agent/Capabilities/Home/
   HomeRegistry.php

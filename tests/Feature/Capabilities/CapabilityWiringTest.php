@@ -145,4 +145,11 @@ class CapabilityWiringTest extends TestCase
             $this->app->make(\App\Services\Agent\Capabilities\Home\Format\HomeFormatter::class),
         );
     }
+
+    public function test_core_home_plugin_is_registered_under_the_local_plugins_name(): void
+    {
+        $plugin = $this->app->make(\App\Contracts\Agent\PluginRegistryInterface::class)->get('home');
+
+        $this->assertInstanceOf(\App\Services\Agent\Plugins\HomePlugin::class, $plugin);
+    }
 }

@@ -7,6 +7,7 @@ use App\Services\Agent\Capabilities\Home\DTO\Ack;
 use App\Services\Agent\Capabilities\Home\DTO\AlertReport;
 use App\Services\Agent\Capabilities\Home\DTO\CameraShot;
 use App\Services\Agent\Capabilities\Home\DTO\CamerasReport;
+use App\Services\Agent\Capabilities\Home\DTO\HomeSettings;
 use App\Services\Agent\Capabilities\Home\DTO\ReadingsReport;
 use App\Services\Agent\Capabilities\Home\DTO\TurnResult;
 use App\Services\Agent\Capabilities\Home\History\HistoryReport;
@@ -25,6 +26,12 @@ use App\Services\Agent\Capabilities\Home\HomeException;
 interface HomeServiceInterface
 {
     public function isAvailable(AiPreset $preset): bool;
+
+    /**
+     * The operator's settings for this preset, without asking the hub.
+     * Null when the capability is not configured or not active.
+     */
+    public function settings(AiPreset $preset): ?HomeSettings;
 
     /** @throws HomeException */
     public function cameras(AiPreset $preset): CamerasReport;

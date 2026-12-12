@@ -16,6 +16,7 @@ use App\Contracts\Agent\Browser\BrowserServiceInterface;
 use App\Contracts\Agent\Capabilities\CapabilityCatalogInterface;
 use App\Contracts\Agent\Capabilities\CapabilityDriverFactoryInterface;
 use App\Contracts\Agent\Capabilities\EmbeddingServiceInterface;
+use App\Contracts\Agent\Capabilities\FrameSignatureInterface;
 use App\Contracts\Agent\Capabilities\MessengerServiceInterface;
 use App\Contracts\Agent\Capabilities\SttServiceInterface;
 use App\Contracts\Agent\Capabilities\TtsServiceInterface;
@@ -122,6 +123,10 @@ use App\Services\Agent\Capabilities\Embedding\Drivers\NovitaEmbeddingProvider;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingRegistry;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingService;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingTester;
+use App\Services\Agent\Capabilities\Home\Drivers\HomeAssistantProvider;
+use App\Services\Agent\Capabilities\Home\Frames\GdFrameSignature;
+use App\Services\Agent\Capabilities\Home\HomeRegistry;
+use App\Services\Agent\Capabilities\Home\HomeTester;
 use App\Services\Agent\Capabilities\Messenger\Drivers\Telegram\TelegramMessengerProvider;
 use App\Services\Agent\Capabilities\Messenger\Drivers\Telegram\TgcliRunner;
 use App\Services\Agent\Capabilities\Messenger\Inbound\MediaInterpreter;
@@ -306,7 +311,9 @@ use App\Services\Agent\VectorMemory\VectorMemoryService;
 use App\Services\Agent\Wake\WakeScheduleService;
 use App\Services\Agent\Workspace\WorkspaceService;
 use App\Services\Chat\PresetAccessService;
+use Carbon\FactoryImmutable;
 use Illuminate\Cache\CacheManager;
+use Psr\Clock\ClockInterface;
 
 class AiServiceProvider extends ServiceProvider
 {
@@ -662,6 +669,11 @@ class AiServiceProvider extends ServiceProvider
             'drivers'  => [BrowserTtsProvider::class, OpenAiCompatibleTtsProvider::class],
             'tester'   => TtsTester::class,
         ],
+        'home' => [
+            'registry' => HomeRegistry::class,
+            'drivers'  => [HomeAssistantProvider::class],
+            'tester'   => HomeTester::class,
+        ],
     ];
 
     /**
@@ -696,6 +708,12 @@ class AiServiceProvider extends ServiceProvider
         $this->app->when(CapabilityCatalog::class)->needs('$registries')->giveTagged('capabilities');
         $this->app->when(CapabilityCatalog::class)->needs('$testers')->giveTagged('capability.testers');
         $this->app->singleton(CapabilityCatalogInterface::class, CapabilityCatalog::class);
+
+        // Wall clock for capabilities (Carbon's default factory: honours setTestNow).
+        $this->app->singleton(ClockInterface::class, fn () => FactoryImmutable::getDefaultInstance());
+
+        // Home: decoding camera frames to tell "moved" from "still".
+        $this->app->singleton(FrameSignatureInterface::class, GdFrameSignature::class);
 
         // Driver primitives that are not part of the stored config.
         $this->app->when(TelegramMessengerProvider::class)

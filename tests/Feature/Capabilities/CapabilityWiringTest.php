@@ -7,6 +7,7 @@ use App\Http\Controllers\Admin\PresetCapabilityController;
 use App\Models\PresetCapabilityConfig;
 use App\Services\Agent\Capabilities\Embedding\Drivers\NovitaEmbeddingProvider;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingRegistry;
+use App\Services\Agent\Capabilities\Home\Drivers\HomeAssistantProvider;
 use App\Services\Agent\Capabilities\Messenger\Drivers\Telegram\TelegramMessengerProvider;
 use App\Services\Agent\Capabilities\Speech\Drivers\BrowserSttProvider;
 use App\Services\Agent\Capabilities\Speech\Drivers\BrowserTtsProvider;
@@ -41,6 +42,7 @@ class CapabilityWiringTest extends TestCase
             'browser'           => BrowserTtsProvider::class,
             'openai_compatible' => OpenAiCompatibleTtsProvider::class,
         ],
+        'home'      => ['home_assistant' => HomeAssistantProvider::class],
     ];
 
     public function test_catalog_lists_capabilities_in_page_order(): void
@@ -120,5 +122,15 @@ class CapabilityWiringTest extends TestCase
             PresetCapabilityController::class,
             $this->app->make(PresetCapabilityController::class),
         );
+    }
+
+    public function test_home_driver_gets_its_config(): void
+    {
+        $made = $this->app->make(CapabilityCatalogInterface::class)->get('home')->makeFromConfig(new PresetCapabilityConfig([
+            'preset_id' => 1, 'capability' => 'home', 'driver' => 'home_assistant',
+            'config'    => ['ha_url' => 'http://ha:8123', 'token' => 't', 'sensors' => 'temp=sensor.t'],
+        ]));
+
+        $this->assertSame(['temp'], array_keys($made->settings()->sensors));
     }
 }

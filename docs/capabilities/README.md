@@ -2,7 +2,7 @@
 
 A **capability** is something a preset can be given — embedding, vision, a messenger account, speech. Each one is configured per preset on the **Capabilities** page and served by one of several **drivers** (Novita, Claude, Telegram, ...).
 
-User-facing docs: [Vision](vision.md) · [Messenger](messenger.md) · [Text-to-Speech](text-to-speech.md).
+User-facing docs: [Vision](vision.md) · [Messenger](messenger.md) · [Text-to-Speech](text-to-speech.md) · [Home](home.md).
 
 This page is for adding a capability or a driver.
 

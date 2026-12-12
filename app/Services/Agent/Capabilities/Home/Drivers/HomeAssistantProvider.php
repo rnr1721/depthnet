@@ -126,6 +126,12 @@ class HomeAssistantProvider implements HomeProviderInterface
         return $this->homeSettings($this->config);
     }
 
+    /** The base URL — the same key the local HomePlugin used, so its memory carries over. */
+    public function hubKey(): string
+    {
+        return $this->baseUrl;
+    }
+
     public function ping(): HomeInfo
     {
         $data = $this->json($this->get('/api/config'));

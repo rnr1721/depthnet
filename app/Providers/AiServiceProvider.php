@@ -17,6 +17,7 @@ use App\Contracts\Agent\Capabilities\CapabilityCatalogInterface;
 use App\Contracts\Agent\Capabilities\CapabilityDriverFactoryInterface;
 use App\Contracts\Agent\Capabilities\EmbeddingServiceInterface;
 use App\Contracts\Agent\Capabilities\FrameSignatureInterface;
+use App\Contracts\Agent\Capabilities\HomeServiceInterface;
 use App\Contracts\Agent\Capabilities\MessengerServiceInterface;
 use App\Contracts\Agent\Capabilities\SttServiceInterface;
 use App\Contracts\Agent\Capabilities\TtsServiceInterface;
@@ -123,7 +124,18 @@ use App\Services\Agent\Capabilities\Embedding\Drivers\NovitaEmbeddingProvider;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingRegistry;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingService;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingTester;
+use App\Services\Agent\Capabilities\Home\Alerts\BatteryDetector;
+use App\Services\Agent\Capabilities\Home\Alerts\DoubtDetector;
+use App\Services\Agent\Capabilities\Home\Alerts\MissingEntityDetector;
+use App\Services\Agent\Capabilities\Home\Alerts\OpenTooLongDetector;
+use App\Services\Agent\Capabilities\Home\Alerts\UnavailableDetector;
+use App\Services\Agent\Capabilities\Home\Camera\LaravelSleeper;
+use App\Services\Agent\Capabilities\Home\Camera\SleeperInterface;
 use App\Services\Agent\Capabilities\Home\Drivers\HomeAssistantProvider;
+use App\Services\Agent\Capabilities\Home\Format\HomeFormatter;
+use App\Services\Agent\Capabilities\Home\HomeService;
+use App\Services\Agent\Capabilities\Home\Ptz\PtzResolverInterface;
+use App\Services\Agent\Capabilities\Home\Ptz\ReolinkPtzResolver;
 use App\Services\Agent\Capabilities\Home\Frames\GdFrameSignature;
 use App\Services\Agent\Capabilities\Home\HomeRegistry;
 use App\Services\Agent\Capabilities\Home\HomeTester;
@@ -712,8 +724,7 @@ class AiServiceProvider extends ServiceProvider
         // Wall clock for capabilities (Carbon's default factory: honours setTestNow).
         $this->app->singleton(ClockInterface::class, fn () => FactoryImmutable::getDefaultInstance());
 
-        // Home: decoding camera frames to tell "moved" from "still".
-        $this->app->singleton(FrameSignatureInterface::class, GdFrameSignature::class);
+        $this->registerHome();
 
         // Driver primitives that are not part of the stored config.
         $this->app->when(TelegramMessengerProvider::class)
@@ -725,6 +736,34 @@ class AiServiceProvider extends ServiceProvider
         $this->app->singleton(MessengerServiceInterface::class, MessengerService::class);
         $this->app->singleton(SttServiceInterface::class, SttService::class);
         $this->app->singleton(TtsServiceInterface::class, TtsService::class);
+    }
+
+    /**
+     * Home capability internals. The detectors' tag order is their precedence:
+     * the first one that finds a problem with an entity wins (a missing entity
+     * is not also reported as stale).
+     */
+    protected function registerHome(): void
+    {
+        // Decoding camera frames to tell "moved" from "still".
+        $this->app->singleton(FrameSignatureInterface::class, GdFrameSignature::class);
+        $this->app->singleton(SleeperInterface::class, LaravelSleeper::class);
+        // Integration-specific PTZ naming; another camera brand = another resolver.
+        $this->app->singleton(PtzResolverInterface::class, ReolinkPtzResolver::class);
+
+        $this->app->tag([
+            MissingEntityDetector::class,
+            UnavailableDetector::class,
+            BatteryDetector::class,
+            DoubtDetector::class,
+            OpenTooLongDetector::class,
+        ], 'home.alert_detectors');
+
+        $this->app->when(HomeService::class)->needs('$detectors')->giveTagged('home.alert_detectors');
+        $this->app->singleton(HomeServiceInterface::class, HomeService::class);
+
+        $this->app->when(HomeFormatter::class)->needs('$timezone')->giveConfig('app.timezone', 'UTC');
+        $this->app->singleton(HomeFormatter::class);
     }
 
     /**

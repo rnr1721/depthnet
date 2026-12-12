@@ -2,7 +2,7 @@
 
 The Home capability connects a preset to a smart-home hub — Home Assistant today — so the agent can read sensors and look through cameras. It is infrastructure: the hub, the token, which entities the agent may see, and the thresholds that decide what is worth an alert.
 
-> Status: the capability itself (connection, settings, **Test**) is in place. The service that reads states and history, raises alerts and takes snapshots, the plugin on top of it, placeholders and events come next. Until then the local `HomePlugin` keeps working as before.
+> Status: the capability (connection, settings, **Test**) and `HomeService` (readings, alerts with acknowledgements, history verdicts, snapshots, turning) are in place. The plugin on top of the service, placeholders and events come next. Until then the local `HomePlugin` keeps working as before.
 
 ## Setup (Home Assistant)
 
@@ -35,15 +35,39 @@ The agent sees only aliases. Entity ids, the address and the token stay here.
 
 Entities that exist but are `unavailable` right now are listed, not failed.
 
+## How the service is built
+
+`HomeServiceInterface` is what the rest of DepthNet uses. It returns data (DTOs), never text; `HomeFormatter` is the one place that phrases it for the agent. Everything is injected:
+
+| Seam | Default | Swap it to |
+|---|---|---|
+| `home.alert_detectors` (tag, order = precedence) | missing → unavailable → battery → doubt → open too long | add a rule: one class, one line in the tag |
+| `PtzResolverInterface` | `ReolinkPtzResolver` | support another camera brand's PTZ entity names |
+| `FrameSignatureInterface` | `GdFrameSignature` | another decoder |
+| `SleeperInterface` | `LaravelSleeper` | tests: move the clock instead of waiting |
+| `Psr\Clock\ClockInterface` | Carbon's default factory | tests: `CarbonImmutable::setTestNow()` |
+
+Two caches carry over from the local plugin under the same keys, so moving to the capability loses nothing: our memory of when a value last changed (`home_val_*`, keyed by hub URL and entity) and acknowledgements (`home_acks_<preset>`).
+
+One behaviour differs from the plugin: when camera frames arrive but cannot be decoded, waiting for a move to finish says *"could not compare frames"* instead of *"still changing"*.
+
 ## Files
 
 ```
 app/Contracts/Agent/Capabilities/
   HomeProviderInterface.php          — transport contract: ping, states, history, camera, service
+  HomeServiceInterface.php           — what the plugin, placeholders and events use
   FrameSignatureInterface.php        — "did the picture change?"
 app/Services/Agent/Capabilities/Home/
   HomeRegistry.php
   HomeTester.php
+  HomeService.php                    — the house for one preset (implements HomeServiceInterface)
+  Alerts/                            — Alert, AlertSubject, one detector per rule
+  History/                           — HistoryAnalyzer (Ada's verdicts), HistorySummary, Verdict
+  Memory/                            — ValueMemory (held since), DoubtEvaluator, AckStore
+  Camera/                            — SettleWaiter, SleeperInterface
+  Ptz/                               — PtzResolverInterface, ReolinkPtzResolver
+  Format/                            — HomeFormatter (all agent-facing text), BinaryLabels
   HomeException.php                  — normalized failure reasons, scrubbed messages
   Config/EntityMapParser.php         — alias=entity | hints
   DTO/                               — EntityState, CameraFrame, HomeInfo, EntityRef, HomeSettings

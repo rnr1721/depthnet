@@ -20,6 +20,8 @@ class HomeException extends \RuntimeException
     public const HTTP           = 'http';
     /** The hub answered, but not with what was asked for. */
     public const BAD_RESPONSE   = 'bad_response';
+    /** The request itself is wrong: unknown alias, turning disabled, bad span. */
+    public const USAGE          = 'usage';
 
     public function __construct(
         public readonly string $reason,

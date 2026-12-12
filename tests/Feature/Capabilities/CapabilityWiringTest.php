@@ -133,4 +133,16 @@ class CapabilityWiringTest extends TestCase
 
         $this->assertSame(['temp'], array_keys($made->settings()->sensors));
     }
+
+    public function test_home_service_and_formatter_resolve(): void
+    {
+        $this->assertInstanceOf(
+            \App\Services\Agent\Capabilities\Home\HomeService::class,
+            $this->app->make(\App\Contracts\Agent\Capabilities\HomeServiceInterface::class),
+        );
+        $this->assertInstanceOf(
+            \App\Services\Agent\Capabilities\Home\Format\HomeFormatter::class,
+            $this->app->make(\App\Services\Agent\Capabilities\Home\Format\HomeFormatter::class),
+        );
+    }
 }

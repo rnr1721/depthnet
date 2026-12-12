@@ -145,6 +145,7 @@ class FakeHome implements HomeProviderInterface
     }
 
     public function settings(): HomeSettings { return HomeSettings::fromConfig($this->config); }
+    public function hubKey(): string { return 'fake'; }
 
     public function ping(): HomeInfo
     {

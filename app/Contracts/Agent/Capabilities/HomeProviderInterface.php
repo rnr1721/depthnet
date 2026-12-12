@@ -33,6 +33,12 @@ interface HomeProviderInterface extends CapabilityProviderInterface
     public function settings(): HomeSettings;
 
     /**
+     * Stable identity of the hub, for caches that must not mix two hubs
+     * (our memory of when a value last changed). Not shown anywhere.
+     */
+    public function hubKey(): string;
+
+    /**
      * Reachability and identity of the hub. Cheapest authenticated call.
      *
      * @throws HomeException

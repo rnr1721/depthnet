@@ -192,7 +192,8 @@ class AgentActionsHandler implements AgentActionsHandlerInterface
             }
         }
 
-        $this->inputPoolService->clear($preset->getId());
+        // Known sources are standing context, not per-cycle input: they stay.
+        $this->inputPoolService->clear($preset->getId(), true);
 
         $spoke = $result['spoke'] ?? false;
 

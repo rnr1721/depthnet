@@ -333,7 +333,8 @@ class ContextWindowSelector
     /**
      * Drop cycles that are a continuation answered with nothing, and empty agent
      * rows anywhere. A real input whose answer was empty is kept (the input
-     * itself still matters); the newest cycle, not answered yet, is kept too.
+     * itself still matters), and so is an ambient event (it still happened);
+     * the newest cycle, not answered yet, is kept too.
      *
      * @param Message[] $rows ascending
      * @return Message[]
@@ -354,7 +355,7 @@ class ContextWindowSelector
             $kept    = array_values(array_filter($agent, fn (Message $m) => !$this->isEmptyAgentRow($m)));
 
             $emptyContinuation = $isCycle
-                && !$first->isEpisodeHead()
+                && $first->isContinuation()
                 && $agent !== []
                 && $kept === [];
 

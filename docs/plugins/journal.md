@@ -12,7 +12,7 @@ Each journal entry consists of:
 - **Details** — additional context (optional)
 - **Outcome** — `success` or `failure` (optional)
 
-Available entry types: `action`, `decision`, `interaction`, `error`, `observation`, `event`
+Available entry types: `action`, `reflection`, `decision`, `error`, `observation`, `interaction`
 
 ## Setup
 

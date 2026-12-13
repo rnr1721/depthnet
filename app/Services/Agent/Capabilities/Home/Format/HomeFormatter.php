@@ -169,13 +169,27 @@ class HomeFormatter
             ));
         }
 
-        return $lines === [] ? '' : "Home:\n- " . implode("\n- ", $lines);
+        if ($lines === []) {
+            // Never empty: an empty block can't be told apart from a missing
+            // placeholder or a check that never ran. Quiet says so, with when.
+            return 'Home: checked ' . $this->local($r->checkedAt)->format('H:i') . ' — all quiet.';
+        }
+
+        return "Home:\n- " . implode("\n- ", $lines);
     }
 
     /** What [[home_alerts]] says when the house could not be checked. Never empty. */
     public function alertsUnchecked(): string
     {
         return 'Home: alerts unavailable — Home Assistant unreachable, the house was NOT checked.';
+    }
+
+    /** [[home_alerts]] for an agent whose house is not wired up. Never empty. */
+    public function alertsNotConfigured(bool $pluginEnabled): string
+    {
+        return $pluginEnabled
+            ? 'Home: NOT checked — Home Assistant is not configured (Capabilities → Home).'
+            : 'Home: NOT checked — the home plugin is off for this agent.';
     }
 
     public function alertLine(Alert $a): string

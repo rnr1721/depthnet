@@ -167,16 +167,17 @@ class HomePluginTest extends TestCase
         $this->assertStringContainsString('temp — last 24h (HA history):', $this->plugin()->history('temp', $this->context()));
     }
 
-    public function test_placeholder_is_empty_when_fine_cached_and_loud_when_unchecked(): void
+    public function test_placeholder_is_a_heartbeat_when_fine_cached_and_loud_when_unchecked(): void
     {
         $plugin = $this->plugin();
         $plugin->registerShortcodes($this->context());
 
-        $this->assertSame('', ($this->placeholder)());
+        // 10:00 UTC = 12:00 Kyiv: quiet is said, with when it was checked.
+        $this->assertSame('Home: checked 12:00 — all quiet.', ($this->placeholder)());
 
         // Cached: a problem appearing within the minute is not seen yet…
         $this->hub->set('sensor.temp_battery', '9', ['device_class' => 'battery']);
-        $this->assertSame('', ($this->placeholder)());
+        $this->assertSame('Home: checked 12:00 — all quiet.', ($this->placeholder)());
 
         // …but asking for alerts refreshes it.
         $plugin->alerts('', $this->context());
@@ -202,12 +203,22 @@ class HomePluginTest extends TestCase
         $this->assertStringContainsString('door: open', $plugin->events('6h', $this->context()), 'a window shows it again');
     }
 
-    public function test_placeholder_is_empty_without_the_capability(): void
+    public function test_placeholder_says_not_checked_without_the_capability(): void
     {
         $this->available = false;
         $this->plugin()->registerShortcodes($this->context());
 
-        $this->assertSame('', ($this->placeholder)());
+        $this->assertSame(
+            'Home: NOT checked — Home Assistant is not configured (Capabilities → Home).',
+            ($this->placeholder)(),
+        );
+    }
+
+    public function test_placeholder_says_not_checked_when_the_plugin_is_off(): void
+    {
+        $this->plugin()->registerShortcodes($this->context(enabled: false));
+
+        $this->assertSame('Home: NOT checked — the home plugin is off for this agent.', ($this->placeholder)());
     }
 
     public function test_turn_reports_and_attaches_the_new_view(): void

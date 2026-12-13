@@ -77,11 +77,19 @@ class HomeFormatterTest extends TestCase
         $this->assertSame('not found in Home Assistant', $this->f->reading(new Reading(new EntityRef('t', 'sensor.t'), null)));
     }
 
-    public function test_alert_block_is_empty_only_when_checked_and_fine(): void
+    public function test_quiet_alert_block_is_a_heartbeat_not_silence(): void
     {
-        $quiet = new AlertReport([], [], new \DateTimeImmutable());
-        $this->assertSame('', $this->f->alertsBlock($quiet));
+        // Checked at 10:00 UTC = 12:00 in Kyiv.
+        $quiet = new AlertReport([], [], new \DateTimeImmutable('2026-12-12T10:00:00+00:00'));
+        $this->assertSame('Home: checked 12:00 — all quiet.', $this->f->alertsBlock($quiet));
+    }
+
+    public function test_every_unchecked_state_says_not_checked(): void
+    {
         $this->assertStringContainsString('NOT checked', $this->f->alertsUnchecked());
+        $this->assertStringContainsString('NOT checked', $this->f->alertsNotConfigured(true));
+        $this->assertStringContainsString('NOT checked', $this->f->alertsNotConfigured(false));
+        $this->assertNotSame($this->f->alertsNotConfigured(true), $this->f->alertsNotConfigured(false));
     }
 
     public function test_alert_block_keeps_acknowledged_on_one_quiet_line(): void

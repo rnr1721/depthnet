@@ -41,7 +41,7 @@ Coming from the local `HomePlugin`: the core plugin has the same name and comman
 [home turn]livingroom | left 0.5[/home]         bounded nudge (always stopped), "home", or a saved position
 ```
 
-`[[home_alerts]]` in the system prompt: the same alerts, cached for a minute. **Empty means checked and fine.** When the hub cannot be reached it says so — the house was not checked — and that is never cached.
+`[[home_alerts]]` in the system prompt: the same alerts, cached for a minute. **It is never empty.** All quiet reads `Home: checked 14:05 — all quiet.`, so the agent can tell a calm house from a placeholder that isn't in its prompt. When the hub cannot be reached, or Home is not configured, or the plugin is off, it says the house was **not** checked — and a failed check is never cached.
 
 The tool schema and the command instructions list the preset's real camera and sensor names (via `getToolSchemaForContext()` / `getInstructionsForContext()`).
 

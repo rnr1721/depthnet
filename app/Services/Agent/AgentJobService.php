@@ -34,6 +34,16 @@ class AgentJobService implements AgentJobServiceInterface
     public const RETRY_TOKEN_PREFIX = 'cycle_retry_token_';
 
     /**
+     * Token of the currently deferred cycle (see deferWhileLocked()). Same idea
+     * as the retry token: a deferred job whose token no longer matches is
+     * skipped (stop() happened meanwhile). Read by ProcessAgentThinking.
+     */
+    public const DEFER_TOKEN_PREFIX = 'cycle_defer_token_';
+
+    /** Seconds between attempts to run a cycle whose preset is still locked. */
+    private const DEFER_DELAY = 15;
+
+    /**
      * Lock TTL in seconds — safety net if process dies without releasing.
      *
      * Was a fixed 300s. A cycle with a reasoner model can exceed that:
@@ -103,6 +113,10 @@ class AgentJobService implements AgentJobServiceInterface
     /** @inheritDoc */
     public function stop(int $presetId): bool
     {
+        // A deferred continuation must not outlive a stop, even when there is
+        // no lock to release (canStop() false).
+        $this->cache->forget(self::DEFER_TOKEN_PREFIX . $presetId);
+
         if (!$this->canStop($presetId)) {
             $this->logger->info("AgentJobService: Cannot stop preset {$presetId} - not running");
             return false;
@@ -128,7 +142,7 @@ class AgentJobService implements AgentJobServiceInterface
     public function processThinkingCycle(int $presetId): void
     {
         if ($this->isLocked($presetId)) {
-            $this->logger->info("AgentJobService: Skipped preset {$presetId} - active lock");
+            $this->deferWhileLocked($presetId);
             return;
         }
 
@@ -217,7 +231,7 @@ class AgentJobService implements AgentJobServiceInterface
         $lock = $this->cache->lock(self::LOCK_PREFIX . $presetId, $this->lockTtl());
 
         if (!$lock->get()) {
-            $this->logger->info("AgentJobService: Skipped preset {$presetId} — could not acquire lock");
+            $this->deferWhileLocked($presetId);
             return;
         }
 
@@ -282,6 +296,47 @@ class AgentJobService implements AgentJobServiceInterface
             $status?->endCycle($outcome, $extra);
             $lock->release();
         }
+    }
+
+    /**
+     * The preset is locked by another cycle: don't lose this one.
+     *
+     * Before: the job just returned. That silently dropped the continuation a
+     * cycle dispatches for itself ([agent turn] / no_speak → "Continue"):
+     * start(singleMode) runs INSIDE the cycle, while its lock is still held, and
+     * another worker could pick the new job before the finally{} released the
+     * lock. The job died, nothing re-dispatched it, and the status bar showed
+     * "queued" forever (endCycle had already published pendingNext → queued).
+     * Seen in production as "Skipped preset N — could not acquire lock".
+     *
+     * Now, in single-response mode, the cycle is re-queued after DEFER_DELAY
+     * seconds. At most one deferred job per preset (cache add), and stop()
+     * cancels it by token. A lock left by a crashed worker still expires by its
+     * TTL, so this keeps polling at most lockTtl() seconds.
+     *
+     * Loop mode is left as it was: the running cycle schedules the next one
+     * itself, so a deferred job there would only be a duplicate cycle.
+     */
+    private function deferWhileLocked(int $presetId): void
+    {
+        if ($this->isActive($presetId)) {
+            $this->logger->info("AgentJobService: Skipped preset {$presetId} — locked, loop schedules its own next cycle");
+            return;
+        }
+
+        $token = Str::random(16);
+        $key   = self::DEFER_TOKEN_PREFIX . $presetId;
+
+        if (!$this->cache->add($key, $token, self::DEFER_DELAY + $this->lockTtl())) {
+            $this->logger->info("AgentJobService: Preset {$presetId} locked — a deferred cycle is already pending");
+            return;
+        }
+
+        ProcessAgentThinking::dispatch($presetId, null, $token)
+            ->onQueue($this->queue)
+            ->delay(self::DEFER_DELAY);
+
+        $this->logger->info("AgentJobService: Preset {$presetId} locked — cycle deferred by " . self::DEFER_DELAY . 's');
     }
 
     /**

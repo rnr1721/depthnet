@@ -35,6 +35,8 @@ class ProcessAgentThinking implements ShouldQueue
         public readonly int $presetId,
         // Set only for automatic retries after a failed cycle (see AgentJobService)
         public readonly ?string $retryToken = null,
+        // Set only for a cycle re-queued because the preset was locked (see AgentJobService::deferWhileLocked)
+        public readonly ?string $deferToken = null,
     ) {
     }
 
@@ -48,6 +50,16 @@ class ProcessAgentThinking implements ShouldQueue
         if ($this->retryToken !== null
             && Cache::get(AgentJobService::RETRY_TOKEN_PREFIX . $this->presetId) !== $this->retryToken) {
             return;
+        }
+
+        // A deferred cycle cancelled by stop(). A matching token is consumed here,
+        // so if the preset is still locked the service can defer once more.
+        if ($this->deferToken !== null) {
+            $key = AgentJobService::DEFER_TOKEN_PREFIX . $this->presetId;
+            if (Cache::get($key) !== $this->deferToken) {
+                return;
+            }
+            Cache::forget($key);
         }
 
         $agentJobService->processThinkingCycle($this->presetId);

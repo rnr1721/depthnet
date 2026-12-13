@@ -6,6 +6,7 @@ use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\Formulation\FormulatorInvokerInterface;
 use App\Contracts\Agent\Models\PresetServiceInterface;
 use App\Models\AiPreset;
+use App\Services\Agent\Journal\JournalService;
 use App\Services\Agent\Knowledge\KnowledgeDsl;
 use App\Services\Agent\Knowledge\KnowledgeRouter;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
@@ -125,7 +126,8 @@ class KnowledgePlugin implements CommandPluginInterface
             'REMEMBER — {"op":"remember","nature":<kind>,"args":{"content":"...",...}}',
             '  episode  — something that happened. content is the summary.',
             '     {"op":"remember","nature":"episode","args":{"content":"refactored the memory router; tests passed","type":"action","outcome":"success"}}',
-            '     (type: action|observation|decision|error; outcome: success|failure — both optional)',
+            '     (type: ' . implode('|', JournalService::TYPES)
+                . '; outcome: ' . implode('|', JournalService::OUTCOMES) . ' — both optional)',
             '  person   — a fact about someone. name the person.',
             '     {"op":"remember","nature":"person","args":{"person":"Женя","content":"loves punk aesthetic"}}',
             '  relation — a durable entity or a fact ABOUT one (a property).',
@@ -206,7 +208,7 @@ class KnowledgePlugin implements CommandPluginInterface
             'name'        => 'knowledge',
             'description' => 'Unified memory. Emit ONE JSON object with "op" and (for remember/forget) '
                 . '"nature", plus "args". op ∈ {remember, recall, relate, forget}. '
-                . 'nature ∈ {episode, person, relation, skill, note} — the KIND of knowledge, '
+                . 'nature ∈ {' . implode(', ', KnowledgeDsl::NATURES) . '} — the KIND of knowledge, '
                 . 'never a storage name. The system routes it. recall searches all of memory; '
                 . 'call it multiple times per turn if useful. Uploaded files are a read-only '
                 . 'source: recall with nature "document" to search them.'
@@ -232,7 +234,8 @@ class KnowledgePlugin implements CommandPluginInterface
                         'type'        => 'object',
                         'description' => 'Payload — put the main text in "content" everywhere. '
                             . 'remember/episode: {content, type?, details?, outcome?} '
-                            . '(type: action|observation|decision|error; outcome: success|failure). '
+                            . '(type: ' . implode('|', JournalService::TYPES)
+                            . '; outcome: ' . implode('|', JournalService::OUTCOMES) . '). '
                             . 'remember/person: {person, content}. '
                             . 'remember/relation: {content (the entity name), class?, aliases?, key?, value?}. '
                             . 'remember/skill: {content, title?}. '

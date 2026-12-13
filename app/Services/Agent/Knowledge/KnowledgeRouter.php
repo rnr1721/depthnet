@@ -303,7 +303,19 @@ class KnowledgeRouter
                 // [type/outcome] tag — so the agent can confirm structured fields
                 // actually persisted, not just the summary. Details are clipped
                 // to keep recall lean when called several times per cycle.
-                $line = $this->clip((string) ($entry->summary ?? ''));
+                //
+                // Every line carries its time anchor. A recalled record without
+                // its age reads as "now" — the same lie the RAG renderer already
+                // avoids (JournalSectionRenderer). The asked-for road must know
+                // as much about time as the unasked one.
+                $recordedAt = $entry->recorded_at ?? null;
+                $when       = '';
+                if ($recordedAt !== null) {
+                    $when = '[' . $recordedAt->format('Y-m-d H:i')
+                        . ' (' . $this->relativeDate($recordedAt) . ')] ';
+                }
+
+                $line = $when . $this->clip((string) ($entry->summary ?? ''));
 
                 $meta = array_filter([
                     $entry->type ?? null,
@@ -814,5 +826,27 @@ class KnowledgeRouter
     {
         $s = trim(preg_replace('/\s+/', ' ', $s) ?? $s);
         return mb_strlen($s) <= $len ? $s : mb_substr($s, 0, $len) . '…';
+    }
+
+    /**
+     * Human-friendly relative age: "just now", "5m ago", "2h ago", "3d ago".
+     *
+     * Mirrors AbstractSectionRenderer::formatRelativeDate on purpose: the two
+     * roads that surface a journal entry — RAG (unasked) and recall (asked) —
+     * should speak the same time language, so a difference in wording never
+     * becomes a difference in meaning.
+     */
+    private function relativeDate(\DateTimeInterface $date): string
+    {
+        $diff = abs(now()->diffInSeconds($date, false));
+
+        return match (true) {
+            $diff < 60         => 'just now',
+            $diff < 3600       => (int) ($diff / 60) . 'm ago',
+            $diff < 86400      => (int) ($diff / 3600) . 'h ago',
+            $diff < 86400 * 7  => (int) ($diff / 86400) . 'd ago',
+            $diff < 86400 * 30 => (int) ($diff / (86400 * 7)) . 'w ago',
+            default            => (int) ($diff / (86400 * 30)) . 'mo ago',
+        };
     }
 }

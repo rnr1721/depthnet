@@ -36,8 +36,9 @@ use Psr\Log\LoggerInterface;
  *   [home ack]mom_motion | 3d | note[/home]       the human already knows
  *   [home turn]livingroom | left 0.5[/home]       nudge a PTZ camera, then look
  *
- * [[home_alerts]]: the same alerts, cached a minute, EMPTY when all is well
- * and said out loud when the house could not be checked.
+ * [[home_alerts]]: the same alerts, cached a minute. Never empty: all quiet
+ * says "checked HH:MM — all quiet", and a house that was not checked (hub
+ * unreachable, not configured, plugin off) says so out loud.
  *
  * The plugin only parses what the agent wrote and delivers pictures. What the
  * house is like is HomeService; how it is said is HomeFormatter. Entities,
@@ -157,14 +158,15 @@ class HomePlugin implements CommandPluginInterface
     // ── Placeholder ──────────────────────────────────────────────────────────
 
     /**
-     * [[home_alerts]] — empty means exactly one thing: checked, nothing to
-     * report. A failed check is said out loud and never cached.
+     * [[home_alerts]] — never empty, so "nothing to report" can't be confused
+     * with "never checked" or with a prompt that lacks the placeholder. Quiet
+     * carries the time of the check; a failed check is never cached.
      */
     public function registerShortcodes(PluginExecutionContext $context): void
     {
         $this->placeholderService->registerDynamic(
             'home_alerts',
-            'Home: dead sensors, low batteries, doors/windows left open (empty when all is fine)',
+            'Home: dead sensors, low batteries, doors/windows left open ("checked HH:MM — all quiet" when fine)',
             fn () => $this->alertsBlock($context),
             $this->scopeResolver->preset($context->preset->getId()),
             false,
@@ -176,7 +178,7 @@ class HomePlugin implements CommandPluginInterface
     {
         $preset = $context->preset;
         if (!$context->enabled || !$this->home->isAvailable($preset)) {
-            return '';
+            return $this->formatter->alertsNotConfigured($context->enabled);
         }
 
         $key = self::ALERTS_KEY . $preset->getId();

@@ -109,7 +109,7 @@ Other ways to install: [Docker (full guide, production)](docs/installation/docke
 | Core concepts | [How agents work](docs/agent-concepts.md) |
 | Everything it can do | [Feature reference](docs/features.md) |
 | Plugins and command syntax | [Plugins](docs/plugins/README.md) |
-| Memory and RAG | [RAG](docs/memory/RAG.md) · [Compaction](docs/memory/compression.md) · [Inner voice](docs/memory/inner-voice.md) · [Ontology](docs/memory/ontology.md) |
+| Memory and RAG | [RAG](docs/memory/RAG.md) · [Compaction](docs/memory/compression.md) · [Inner voice](docs/memory/inner-voice.md) · [Ontology](docs/memory/ontology.md) · [Memory honesty](docs/memory/honesty.md) |
 | Capabilities | [Telegram](docs/capabilities/messenger.md) · [Voice](docs/capabilities/text-to-speech.md) · [Vision](docs/capabilities/vision.md) · [Home Assistant](docs/capabilities/home.md) |
 | Multi-agent | [Handoff and orchestrated mode](docs/workflows.md) · [Pipeline guide](docs/pipelines/orchestrator.md) |
 | Prompts | [Reference prompts](docs/prompts) · [Placeholders and model notes](docs/observations.md) |

@@ -51,7 +51,7 @@ Same platform, same plugins — the difference is the preset and the prompt.
 - Self-scheduled wakings (once, interval, daily, cron), goals with focus, Home Assistant events
 
 **Models**
-- Claude, OpenAI, DeepSeek, Qwen, Grok, Gemini, OpenRouter, Novita, Fireworks, and local models (Ollama, LM Studio, any OpenAI-compatible API)
+- Claude, DeepSeek, Qwen, Grok, OpenRouter, Novita, Fireworks, and local models (Ollama, LM Studio, any OpenAI-compatible API)
 - Native tool calls or tag-based commands, per preset
 
 **Operations**

@@ -343,10 +343,12 @@ class KnowledgeRouter
         // ── people (person facts) ────────────────────────────────────────────
         // PersonMemoryService::searchFacts returns a formatted message; we take
         // it whole rather than re-parsing — it's already lean.
+        $peopleFound = []; // all names of each person in the answer
         if (isset($want['people'])) {
             $people = $this->safe(fn () => $this->personMemoryService->searchFacts($preset, $query, $perSource));
             if (!empty($people['success']) && !empty(trim((string) ($people['message'] ?? '')))) {
                 $blocks['people'][] = trim((string) $people['message']);
+                $peopleFound        = $people['people'] ?? [];
             }
         }
 
@@ -365,10 +367,11 @@ class KnowledgeRouter
         // "what happened last week" also brings the people and things those
         // records involve.
         if (isset($want['relations'])) {
-            $queryNodes = $this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $query)) ?? [];
-            $linked     = $this->linkedNodes($preset, $blocks, $queryNodes);
+            $queryNodes  = $this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $query)) ?? [];
+            $personNodes = $this->personNodes($preset, $peopleFound);
+            $linked      = $this->linkedNodes($preset, $blocks, array_merge($queryNodes, $personNodes));
 
-            foreach (array_merge($queryNodes, $linked) as $node) {
+            foreach (array_merge($queryNodes, $personNodes, $linked) as $node) {
                 $key = 'ontology:' . $node->id;
                 if (isset($seen[$key])) {
                     continue;
@@ -832,6 +835,27 @@ class KnowledgeRouter
     }
 
     /**
+     * The ontology node of each person in the answer, matched by any of the
+     * person's names against node names and aliases — at read time, so there
+     * is no stored link to drift when a node is merged or renamed.
+     *
+     * @param  array<int, string[]> $people  all names of each person found
+     * @return array<int, object>
+     */
+    private function personNodes(AiPreset $preset, array $people): array
+    {
+        $nodes = [];
+        foreach ($people as $names) {
+            $text = implode(' / ', $names);
+            foreach ($this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $text)) ?? [] as $node) {
+                $nodes[$node->id] = $node;
+            }
+        }
+
+        return array_values($nodes);
+    }
+
+    /**
      * Ontology nodes named in the records recall already found, beyond those
      * the query names itself.
      *
@@ -841,7 +865,7 @@ class KnowledgeRouter
      * most specific first (named in the fewest records).
      *
      * @param  array<string, string[]> $blocks      recall blocks collected so far
-     * @param  array<int, object>      $queryNodes  nodes the query names
+     * @param  array<int, object>      $queryNodes  nodes already included (query, persons)
      * @return array<int, object>
      */
     private function linkedNodes(AiPreset $preset, array $blocks, array $queryNodes): array

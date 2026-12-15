@@ -309,13 +309,33 @@ class PersonMemoryService implements PersonMemoryServiceInterface
                 return ['success' => true, 'message' => 'No person facts recorded yet.'];
             }
 
-            $matched = $this->semanticSearch($all, $query, $limit, $preset);
+            // A person named in the query (by any alias) is the answer first:
+            // asking "Eugeny Gazzaev" must not depend on how similar the
+            // facts' wording happens to be to the name.
+            $named   = $this->peopleNamedIn($all, $query);
+            $byName  = $all->filter(fn (PersonMemory $r) => isset($named[$r->person_name]))
+                ->sortBy([['person_name', 'asc'], ['position', 'asc']])
+                ->take($limit)
+                ->values();
+            $seenIds = $byName->pluck('id')->flip()->all();
 
-            if (empty($matched)) {
-                return ['success' => true, 'message' => "No facts matching \"{$query}\" found."];
+            $matched = [];
+            if ($byName->count() < $limit) {
+                foreach ($this->semanticSearch($all, $query, $limit, $preset) as $r) {
+                    if (!isset($seenIds[$r['record']->id]) && count($matched) < $limit - $byName->count()) {
+                        $matched[] = $r;
+                    }
+                }
+            }
+
+            if ($byName->isEmpty() && empty($matched)) {
+                return ['success' => true, 'message' => "No facts matching \"{$query}\" found.", 'people' => []];
             }
 
             $lines = ["[PERSON FACTS — search: \"{$query}\"]", ''];
+            foreach ($byName as $record) {
+                $lines[] = "#{$record->id} [{$record->getPrimaryName()} | by name] {$record->content}";
+            }
             foreach ($matched as $r) {
                 $record = $r['record'];
                 $score  = round($r['score'] * 100, 1);
@@ -324,7 +344,14 @@ class PersonMemoryService implements PersonMemoryServiceInterface
             $lines[] = '';
             $lines[] = '[END]';
 
-            return ['success' => true, 'message' => implode("\n", $lines)];
+            // Every person in the answer, with all their names — lets callers
+            // link them to other memory (e.g. ontology nodes) without parsing.
+            $people = [];
+            foreach (array_merge($byName->all(), array_column($matched, 'record')) as $record) {
+                $people[$record->person_name] = $record->getAllNames();
+            }
+
+            return ['success' => true, 'message' => implode("\n", $lines), 'people' => array_values($people)];
 
         } catch (\Throwable $e) {
             $this->logger->error('PersonMemoryService::searchFacts error: ' . $e->getMessage());
@@ -635,6 +662,34 @@ class PersonMemoryService implements PersonMemoryServiceInterface
                 'error'     => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * Persons whose name or alias appears in the text as a whole word/phrase.
+     *
+     * @param  Collection<int, PersonMemory> $records
+     * @return array<string, true>  person_name => true
+     */
+    private function peopleNamedIn(Collection $records, string $text): array
+    {
+        $text  = mb_strtolower($text);
+        $named = [];
+
+        foreach ($records->pluck('person_name')->unique() as $personName) {
+            foreach (array_map('trim', explode(' / ', (string) $personName)) as $alias) {
+                $alias = mb_strtolower($alias);
+                if (mb_strlen($alias) < 2) {
+                    continue;
+                }
+                $pattern = '/(?<![\\p{L}\\p{N}])' . preg_quote($alias, '/') . '(?![\\p{L}\\p{N}])/u';
+                if (preg_match($pattern, $text)) {
+                    $named[$personName] = true;
+                    break;
+                }
+            }
+        }
+
+        return $named;
     }
 
     // -------------------------------------------------------------------------

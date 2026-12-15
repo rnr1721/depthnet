@@ -25,6 +25,7 @@ use Illuminate\Support\Collection;
  *   php artisan vectormemory:embed --all
  *   php artisan vectormemory:embed --all --batch=25 --sleep=2000
  *   php artisan vectormemory:embed --preset=1 --dry-run
+ *   php artisan vectormemory:embed --preset=1 --journal --persons --skills --reembed-unknown
  */
 class EmbedVectorMemoryCommand extends Command
 {
@@ -39,7 +40,7 @@ class EmbedVectorMemoryCommand extends Command
         {--sleep=1000: Milliseconds to sleep between batches (default: 1000)}
         {--dry-run   : Show what would be migrated without making API calls}';
 
-    protected $description = 'Backfill dense embedding vectors for vector memories, journal entries and/or person facts.';
+    protected $description = 'Backfill embedding vectors (vector memories; journal, person facts, skill items on request), re-embedding vectors of another model.';
 
     public function __construct(
         protected EmbeddingVectorMemoryService $vectorMemoryService,
@@ -94,7 +95,9 @@ class EmbedVectorMemoryCommand extends Command
                 $totalFailed    += $pf;
             }
 
-            if ($this->option('skills') && !$dryRun) {
+            if ($this->option('skills') && $dryRun) {
+                $this->line("<info>[{$preset->getName()} / skills]</info> would embed skill items without a vector of the current model.");
+            } elseif ($this->option('skills')) {
                 $result = $this->skillService->backfillEmbeddings($preset, PHP_INT_MAX, (bool) $this->option('reembed-unknown'));
                 $this->line("<info>[{$preset->getName()} / skills]</info> processed: {$result['processed']}, failed: {$result['failed']}.");
                 $totalProcessed += $result['processed'];

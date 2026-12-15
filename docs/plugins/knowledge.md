@@ -76,7 +76,9 @@ Optional `args` per nature:
 
 Each result is tagged with the source it came from, and the header states which sources were searched — so "nothing found" is never ambiguous about scope.
 
-> **Two things worth knowing about recall results.** For **episodes**, the first hit is marked with a ★ — that's the strongest semantic match. A few recent entries may be blended into the tail regardless of the query, so trust the head and treat the tail as possibly recency-based. For **relations**, recall matches by the **entity name appearing in your query**, not by meaning — so search for the *name* of the thing, not a description of it.
+> **Reading recall results.** Notes and episodes found by meaning carry their similarity, e.g. `(63%)` — search always returns the *nearest* records, so a low percentage means "nothing really related", not a memory. For **episodes**, the first hit is marked with a ★ — the strongest match. **People** named in the query (by any alias) come first, marked `by name`. **Relations** are matched by name, not by meaning: recall snapshots the entities your query names, the ontology node of each person in the answer (matched through any of the person's names), and up to three entities named in the records it found — skipping ones named in every found record (yourself, your main interlocutor), which would say nothing about this recall.
+>
+> Note ids shown as `[#123]` are what `forget` takes.
 
 ### relate — link two named things
 

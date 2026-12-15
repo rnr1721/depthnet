@@ -44,6 +44,15 @@ interface JournalServiceInterface
     public function searchEntries(AiPreset $preset, string $query, int $limit = 3): array;
 
     /**
+     * Like searchEntries(), with the embedding similarity of each hit.
+     *
+     * @return array<int, array{entry: \App\Models\JournalEntry, similarity: ?float}>
+     *         similarity = raw cosine (0..1) for embedding matches; null for
+     *         TF-IDF matches and chronological listings
+     */
+    public function searchEntriesScored(AiPreset $preset, string $query, int $limit = 3): array;
+
+    /**
      * Fetch neighbouring entries around a set of entry IDs.
      * Returns entries with recorded_at strictly before/after each anchor,
      * deduplicated and not overlapping with the anchor IDs themselves.

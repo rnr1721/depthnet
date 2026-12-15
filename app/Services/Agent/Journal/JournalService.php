@@ -10,6 +10,7 @@ use App\Contracts\Agent\PulseServiceInterface;
 use App\Contracts\Agent\Search\SearchDateParserInterface;
 use App\Models\AiPreset;
 use App\Models\JournalEntry;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use App\Services\Agent\Capabilities\Embedding\Traits\ScansEmbeddingsTopK;
 use App\Services\Agent\Plugins\RhythmPlugin;
 use App\Services\Agent\Search\Concerns\ParsesPulseRange;
@@ -216,7 +217,10 @@ class JournalService implements JournalServiceInterface
             }
 
             if ($parsed->hasSemanticQuery()) {
-                $matched = $this->semanticSearch($dbQuery, $pulseFrom, $pulseTo, $parsed->query, $limit, $preset);
+                $matched = array_column(
+                    $this->semanticSearch($dbQuery, $pulseFrom, $pulseTo, $parsed->query, $limit, $preset),
+                    'entry'
+                );
 
                 if (empty($matched)) {
                     return ['success' => true, 'message' => "No entries matching \"{$parsed->query}\" found."];
@@ -252,6 +256,14 @@ class JournalService implements JournalServiceInterface
      */
     public function searchEntries(AiPreset $preset, string $query, int $limit = 3): array
     {
+        return array_column($this->searchEntriesScored($preset, $query, $limit), 'entry');
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function searchEntriesScored(AiPreset $preset, string $query, int $limit = 3): array
+    {
         try {
             [$pulseFrom, $pulseTo, $queryAfterPulse] = $this->extractPulseRange($query);
 
@@ -267,7 +279,9 @@ class JournalService implements JournalServiceInterface
                 return $this->semanticSearch($dbQuery, $pulseFrom, $pulseTo, $parsed->query, $limit, $preset);
             }
 
-            return $this->chronological($dbQuery, $pulseFrom, $pulseTo, $limit)->all();
+            return $this->chronological($dbQuery, $pulseFrom, $pulseTo, $limit)
+                ->map(fn (JournalEntry $e) => ['entry' => $e, 'similarity' => null])
+                ->all();
 
         } catch (\Throwable $e) {
             $this->logger->error('JournalService::searchEntries error: ' . $e->getMessage());
@@ -479,7 +493,9 @@ class JournalService implements JournalServiceInterface
      *     column (the heavy part of a row)
      *
      * @param  \Illuminate\Database\Eloquent\Builder $dbQuery  Filtered, unordered
-     * @return JournalEntry[]
+     * @return array<int, array{entry: JournalEntry, similarity: ?float}>
+     *         similarity = raw embedding cosine, null for TF-IDF matches
+     *         (a different scale — not comparable, not shown as a percentage)
      */
     private function semanticSearch(
         $dbQuery,
@@ -504,15 +520,20 @@ class JournalService implements JournalServiceInterface
             $queryEmbedding = $this->embeddingService->embed($query, $preset);
 
             if ($queryEmbedding !== null) {
+                $model = $this->embeddingService->modelKey($preset);
+                $raw   = []; // id => raw cosine, for display
+
                 $scan = $this->scanEmbeddingTopK(
-                    query:         clone $dbQuery,
+                    query:         EmbeddingCompat::compatible(clone $dbQuery, $model),
                     vectors:       ['q' => $queryEmbedding],
                     keep:          $limit,
-                    minSimilarity: 0.2,
+                    minSimilarity: $this->embeddingService->threshold($preset, 0.2),
                     columns:       ['recorded_at'],
                     accept:        $rowFilter,
-                    rescore:       fn (object $row, float $sim): float
-                        => $sim * $this->timeDecay(Carbon::parse($row->recorded_at)),
+                    rescore:       function (object $row, float $sim) use (&$raw): float {
+                        $raw[(int) $row->id] = $sim;
+                        return $sim * $this->timeDecay(Carbon::parse($row->recorded_at));
+                    },
                 );
                 $topScores = $scan['top']['q'] ?? [];
 
@@ -524,7 +545,11 @@ class JournalService implements JournalServiceInterface
                         ->keyBy('id');
                     foreach ($topScores as $id => $score) {
                         if ($byId->has($id)) {
-                            $results[] = ['entry' => $byId->get($id), 'score' => $score];
+                            $results[] = [
+                                'entry'      => $byId->get($id),
+                                'score'      => $score,
+                                'similarity' => $raw[$id] ?? null,
+                            ];
                         }
                     }
                 }
@@ -532,7 +557,7 @@ class JournalService implements JournalServiceInterface
                 // TF-IDF supplement for entries without embedding
                 if (count($results) < $limit) {
                     $withoutEmbedding = $this->applyPulseFilter(
-                        (clone $dbQuery)->whereNull('embedding')->get(),
+                        EmbeddingCompat::incompatible(clone $dbQuery, $model)->get(),
                         $pulseFrom,
                         $pulseTo
                     );
@@ -553,8 +578,9 @@ class JournalService implements JournalServiceInterface
                             if (!in_array($r['document']->id, $seenIds, true)) {
                                 $seenIds[] = $r['document']->id;
                                 $results[] = [
-                                    'entry' => $r['document'],
-                                    'score' => $r['similarity'] * $this->timeDecay($r['document']->recorded_at),
+                                    'entry'      => $r['document'],
+                                    'score'      => $r['similarity'] * $this->timeDecay($r['document']->recorded_at),
+                                    'similarity' => null,
                                 ];
                             }
                         }
@@ -562,7 +588,7 @@ class JournalService implements JournalServiceInterface
                 }
 
                 if (!empty($results)) {
-                    return array_column($results, 'entry');
+                    return array_map(fn ($r) => ['entry' => $r['entry'], 'similarity' => $r['similarity']], $results);
                 }
             }
         }
@@ -586,7 +612,7 @@ class JournalService implements JournalServiceInterface
         ], $tfidf);
 
         usort($scored, fn ($a, $b) => $b['score'] <=> $a['score']);
-        return array_column($scored, 'entry');
+        return array_map(fn ($r) => ['entry' => $r['entry'], 'similarity' => null], $scored);
     }
 
     // -------------------------------------------------------------------------
@@ -613,6 +639,7 @@ class JournalService implements JournalServiceInterface
             $entry->update([
                 'embedding'     => $vector,
                 'embedding_dim' => count($vector),
+                'embedding_model' => $this->embeddingService->modelKey($preset),
             ]);
 
         } catch (\Throwable $e) {

@@ -41,6 +41,7 @@ class PersonMemory extends Model implements TfIdfDocumentInterface
         'tfidf_vector',
         'embedding',
         'embedding_dim',
+        'embedding_model',
     ];
 
     protected $casts = [

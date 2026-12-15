@@ -8,6 +8,7 @@ use App\Contracts\Agent\Search\SearchDateParserInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryServiceInterface;
 use App\Models\AiPreset;
 use App\Models\VectorMemory;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use App\Services\Agent\VectorMemory\VectorMemoryQuery;
 use Carbon\CarbonInterface;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -143,15 +144,17 @@ class VectorMemoryService implements VectorMemoryServiceInterface
     }
 
     /**
-     * Records in the filter window that have no embedding yet, newest first.
+     * Records in the filter window that semantic search can't use — no
+     * embedding yet, or one from another model — newest first.
      *
-     * Normally a small set (failed or pending embeddings); searched with TF-IDF
-     * as a supplement to the embedding scan.
+     * Normally a small set (failed, pending or not yet re-embedded); searched
+     * with TF-IDF as a supplement to the embedding scan.
      */
-    protected function loadWithoutEmbedding(AiPreset $preset, VectorMemoryQuery $query): Collection
+    protected function loadWithoutEmbedding(AiPreset $preset, VectorMemoryQuery $query, ?string $model = null): Collection
     {
-        $memories = $this->memoryBaseQuery($preset, $query)
-            ->whereNull('embedding')
+        // "Without embedding" includes vectors of another model: they can't
+        // be compared with the current model's vectors (see EmbeddingCompat).
+        $memories = EmbeddingCompat::incompatible($this->memoryBaseQuery($preset, $query), $model)
             ->orderBy('created_at', 'desc')
             ->get();
 

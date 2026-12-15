@@ -36,4 +36,21 @@ interface EmbeddingProviderInterface extends CapabilityProviderInterface
      * Example: 1024 (bge-m3), 1536 (text-embedding-3-small), 3072 (large).
      */
     public function getDimension(): int;
+
+    /**
+     * Model identifier as configured (e.g. "baai/bge-m3").
+     *
+     * Vectors of different models are not comparable even at the same
+     * dimension, so stored vectors are stamped with it.
+     */
+    public function getModelName(): string;
+
+    /**
+     * Cosine below which a match is treated as noise, or null when not set.
+     *
+     * Embedding models differ in where "unrelated" sits: for some, unrelated
+     * texts already score 0.3–0.5. Configured per capability, ideally
+     * measured on real data with `php artisan embedding:calibrate`.
+     */
+    public function getRelevanceFloor(): ?float;
 }

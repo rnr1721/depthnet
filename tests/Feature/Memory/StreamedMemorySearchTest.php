@@ -2,18 +2,14 @@
 
 namespace Tests\Feature\Memory;
 
-use App\Contracts\Agent\Capabilities\EmbeddingServiceInterface;
-use App\Models\AiPreset;
 use App\Models\JournalEntry;
 use App\Models\VectorMemory;
-use App\Services\Agent\Capabilities\Embedding\EmbeddingService;
 use App\Services\Agent\Journal\JournalService;
 use App\Services\Agent\VectorMemory\EmbeddingAssociativeVectorMemoryService;
 use App\Services\Agent\VectorMemory\EmbeddingVectorMemoryService;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Carbon;
+use Tests\Feature\Memory\Concerns\UsesMemorySandbox;
 use Tests\TestCase;
 
 /**
@@ -23,100 +19,14 @@ use Tests\TestCase;
  */
 class StreamedMemorySearchTest extends TestCase
 {
+    use UsesMemorySandbox;
+
     private const DIM = 8;
-
-    private AiPreset $preset;
-
-    /** @var array<string, float[]> */
-    private array $queryVectors = [];
 
     protected function setUp(): void
     {
         parent::setUp();
-
-        // Pin this test to its own in-memory sqlite connection, whatever the
-        // environment says. Inside the app container DB_CONNECTION=mysql
-        // overrides phpunit.xml, and the schema below must never be created
-        // in a real database.
-        if (!extension_loaded('pdo_sqlite')) {
-            $this->markTestSkipped('pdo_sqlite is not available.');
-        }
-        config([
-            'database.connections.memory_search_test' => [
-                'driver'   => 'sqlite',
-                'database' => ':memory:',
-                'prefix'   => '',
-            ],
-            'database.default' => 'memory_search_test',
-        ]);
-        DB::purge('memory_search_test');
-        DB::setDefaultConnection('memory_search_test');
-        if (DB::connection()->getDriverName() !== 'sqlite') {
-            $this->fail('Refusing to run: default connection is not sqlite.');
-        }
-
-        // The project migrations are MySQL-specific; build just the tables
-        // these services touch on the in-memory sqlite test connection.
-        Schema::create('ai_presets', function (Blueprint $t) {
-            $t->id();
-            $t->string('name')->nullable();
-            $t->timestamps();
-        });
-        Schema::create('vector_memories', function (Blueprint $t) {
-            $t->id();
-            $t->unsignedBigInteger('preset_id');
-            $t->string('domain')->default('default');
-            $t->text('content');
-            $t->json('tfidf_vector')->nullable();
-            $t->json('keywords')->nullable();
-            $t->float('importance')->default(1.0);
-            $t->unsignedInteger('access_count')->default(0);
-            $t->timestamp('last_accessed_at')->nullable();
-            $t->json('embedding')->nullable();
-            $t->unsignedSmallInteger('embedding_dim')->nullable();
-            $t->timestamps();
-        });
-        Schema::create('agent_journal', function (Blueprint $t) {
-            $t->id();
-            $t->unsignedBigInteger('preset_id');
-            $t->timestamp('recorded_at');
-            $t->string('type', 32)->default('observation');
-            $t->string('summary', 255);
-            $t->text('details')->nullable();
-            $t->string('outcome', 32)->nullable();
-            $t->json('tfidf_vector')->nullable();
-            $t->json('embedding')->nullable();
-            $t->unsignedSmallInteger('embedding_dim')->nullable();
-            $t->timestamps();
-        });
-
-        $id = DB::table('ai_presets')->insertGetId(['name' => 'test']);
-        $this->preset = AiPreset::query()->findOrFail($id);
-
-        // A real EmbeddingService (real cosine) with embed() answered from
-        // $queryVectors. Not a Mockery partial: Mockery records every call's
-        // arguments, which would hold every scanned vector in memory.
-        $embedding = (new \ReflectionClass(new class extends EmbeddingService {
-            public array $vectors = [];
-            public function __construct() {}
-            public function isAvailable(AiPreset $preset): bool { return true; }
-            public function embed(string $text, AiPreset $preset): ?array { return $this->vectors[$text] ?? null; }
-        }))->newInstanceWithoutConstructor();
-        $embedding->vectors = &$this->queryVectors;
-
-        $this->app->instance(EmbeddingService::class, $embedding);
-        $this->app->instance(EmbeddingServiceInterface::class, $embedding);
-    }
-
-    /** Unit vector along one axis, optionally blended with another. */
-    private function axis(int $i, int $j = -1, float $mix = 0.0): array
-    {
-        $v = array_fill(0, self::DIM, 0.0);
-        $v[$i] = 1.0 - $mix;
-        if ($j >= 0) {
-            $v[$j] = $mix;
-        }
-        return $v;
+        $this->setUpMemorySandbox();
     }
 
     private function memory(string $content, array $embedding, array $extra = []): VectorMemory

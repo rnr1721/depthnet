@@ -4,6 +4,7 @@ namespace App\Services\Agent\VectorMemory;
 
 use App\Models\AiPreset;
 use App\Models\VectorMemory;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use Carbon\Carbon;
 
 /**
@@ -167,7 +168,8 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
 
             $searchLimit = $config['search_limit'] ?? 5;
             $chainDepth  = $config['chain_depth']  ?? 3;
-            $threshold   = $config['similarity_threshold'] ?? 0.2;
+            $threshold   = $this->embeddingService->threshold($preset, $config['similarity_threshold'] ?? 0.2);
+            $model       = $this->embeddingService->modelKey($preset);
 
             // ── Step 1: embed the query ──────────────────────────────────────
             $queryEmbedding = $this->embeddingService->embed($cleanQuery, $preset);
@@ -193,7 +195,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             $rowFilter = $this->pulseRowFilter($memQuery);
 
             $scan = $this->scanEmbeddingTopK(
-                query:         $this->memoryBaseQuery($preset, $memQuery),
+                query:         EmbeddingCompat::compatible($this->memoryBaseQuery($preset, $memQuery), $model),
                 vectors:       ['q' => $queryEmbedding],
                 keep:          self::CANDIDATE_POOL_SIZE,
                 minSimilarity: -1.0,
@@ -201,7 +203,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                 accept:        $rowFilter,
             );
             $poolScores       = $scan['top']['q'] ?? [];
-            $withoutEmbedding = $this->loadWithoutEmbedding($preset, $memQuery);
+            $withoutEmbedding = $this->loadWithoutEmbedding($preset, $memQuery, $model);
             $totalSearched    = $scan['scanned'] + $withoutEmbedding->count();
 
             if ($totalSearched === 0) {
@@ -243,7 +245,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                 }
 
                 $hopScan = $this->scanEmbeddingTopK(
-                    query:         $this->memoryBaseQuery($preset, $memQuery),
+                    query:         EmbeddingCompat::compatible($this->memoryBaseQuery($preset, $memQuery), $model),
                     vectors:       $seedVectors,
                     keep:          self::MAX_NEIGHBOURS_PER_NODE + 1, // +1: the seed finds itself
                     minSimilarity: self::GRAPH_EDGE_THRESHOLD,
@@ -420,9 +422,12 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                         }
 
                         $bridgeScan = $this->scanEmbeddingTopK(
-                            query:         $this->vectorMemoryModel->newQuery()
-                                ->where('preset_id', $preset->id)
-                                ->whereNotIn('domain', $domains),
+                            query:         EmbeddingCompat::compatible(
+                                $this->vectorMemoryModel->newQuery()
+                                    ->where('preset_id', $preset->id)
+                                    ->whereNotIn('domain', $domains),
+                                $model
+                            ),
                             vectors:       $anchorVectors,
                             keep:          4,
                             minSimilarity: self::GRAPH_EDGE_THRESHOLD,

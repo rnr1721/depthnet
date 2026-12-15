@@ -2,8 +2,11 @@
 
 namespace App\Services\Agent\Skills;
 
+use App\Contracts\Agent\Capabilities\EmbeddingServiceInterface;
 use App\Contracts\Agent\Skills\SkillServiceInterface;
 use App\Contracts\Agent\Plugins\TfIdfServiceInterface;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
+use Illuminate\Support\Collection;
 use App\Models\AiPreset;
 use App\Models\Skill;
 use App\Models\SkillItem;
@@ -15,9 +18,17 @@ class SkillService implements SkillServiceInterface
         protected TfIdfServiceInterface $tfIdfService,
         protected Skill $skillModel,
         protected SkillItem $skillItemModel,
-        protected LoggerInterface $logger
+        protected LoggerInterface $logger,
+        protected EmbeddingServiceInterface $embeddingService,
     ) {
     }
+
+    /**
+     * Items without a usable vector that a search embeds on the spot, at most.
+     * Covers items written without one (imports, the skill library, items
+     * from before skills had embeddings) without a separate backfill run.
+     */
+    private const LAZY_EMBED_LIMIT = 50;
 
     // -------------------------------------------------------------------------
     // SkillServiceInterface
@@ -52,7 +63,7 @@ class SkillService implements SkillServiceInterface
             $msg = "Skill #{$number} created: {$title}";
 
             if ($firstItem !== null) {
-                $this->createItem($skill, trim($firstItem));
+                $this->createItem($skill, trim($firstItem), $preset);
                 $msg .= " (item #1 added)";
             }
 
@@ -140,7 +151,7 @@ class SkillService implements SkillServiceInterface
                 return ['success' => false, 'message' => $this->readOnlyMessage($skill)];
             }
 
-            $item = $this->createItem($skill, $content);
+            $item = $this->createItem($skill, $content, $preset);
 
             return [
                 'success' => true,
@@ -179,6 +190,7 @@ class SkillService implements SkillServiceInterface
                 'content'      => $content,
                 'tfidf_vector' => $this->tfIdfService->vectorize($content),
             ]);
+            $this->embedItems(collect([$item]), $preset);
 
             return [
                 'success' => true,
@@ -351,7 +363,7 @@ class SkillService implements SkillServiceInterface
                 return ['success' => true, 'message' => 'No skill items to search yet.'];
             }
 
-            $results = $this->tfIdfService->findSimilar($query, $items, $limit, 0.05, false);
+            $results = $this->rankItems($items, $query, $limit, $preset);
 
             if (empty($results)) {
                 return ['success' => true, 'message' => "No items found matching \"{$query}\"."];
@@ -449,7 +461,7 @@ class SkillService implements SkillServiceInterface
             return [];
         }
 
-        $results = $this->tfIdfService->findSimilar($query, $items, $limit, 0.05, false);
+        $results = $this->rankItems($items, $query, $limit, $preset);
 
         return collect($results)->map(function (array $r) {
             /** @var SkillItem $item */
@@ -797,16 +809,141 @@ class SkillService implements SkillServiceInterface
      * @param string $content
      * @return SkillItem
      */
-    private function createItem(Skill $skill, string $content): SkillItem
+    private function createItem(Skill $skill, string $content, AiPreset $preset): SkillItem
     {
         $number = $this->nextItemNumber($skill);
 
-        return $this->skillItemModel->create([
+        $item = $this->skillItemModel->create([
             'skill_id'     => $skill->id,
             'number'       => $number,
             'content'      => $content,
             'tfidf_vector' => $this->tfIdfService->vectorize($content),
         ]);
+
+        $this->embedItems(collect([$item]), $preset);
+
+        return $item;
+    }
+
+    /**
+     * Embed the given items in one batch call. Silent on failure — TF-IDF
+     * stays the fallback, and the next search or backfill retries.
+     *
+     * @param  Collection<int, SkillItem> $items
+     * @return array{processed: int, failed: int}
+     */
+    private function embedItems(Collection $items, AiPreset $preset): array
+    {
+        if ($items->isEmpty() || !$this->embeddingService->isAvailable($preset)) {
+            return ['processed' => 0, 'failed' => 0];
+        }
+
+        try {
+            $model   = $this->embeddingService->modelKey($preset);
+            $vectors = $this->embeddingService->embedBatch(
+                $items->map(fn (SkillItem $i) => $i->content)->values()->all(),
+                $preset
+            );
+        } catch (\Throwable $e) {
+            $this->logger->warning('SkillService: embedding failed — ' . $e->getMessage());
+            return ['processed' => 0, 'failed' => $items->count()];
+        }
+
+        $processed = $failed = 0;
+        foreach ($items->values() as $i => $item) {
+            $vector = $vectors[$i] ?? null;
+            if ($vector === null) {
+                $failed++;
+                continue;
+            }
+            $item->update([
+                'embedding'       => $vector,
+                'embedding_dim'   => count($vector),
+                'embedding_model' => $model,
+            ]);
+            $processed++;
+        }
+
+        return compact('processed', 'failed');
+    }
+
+    /**
+     * Rank items for a query: embedding cosine when available (items without
+     * a usable vector are embedded on the spot, up to LAZY_EMBED_LIMIT), with
+     * TF-IDF for whatever still has none; pure TF-IDF otherwise.
+     *
+     * @param  Collection<int, SkillItem> $items  with 'skill' loaded
+     * @return array<int, array{document: SkillItem, similarity: float}>
+     */
+    private function rankItems(Collection $items, string $query, int $limit, AiPreset $preset): array
+    {
+        if ($this->embeddingService->isAvailable($preset)) {
+            $model = $this->embeddingService->modelKey($preset);
+
+            $missing = $items->filter(fn (SkillItem $i) => !EmbeddingCompat::isCompatible($i, $model));
+            if ($missing->isNotEmpty()) {
+                $this->embedItems($missing->take(self::LAZY_EMBED_LIMIT), $preset);
+            }
+
+            $queryVector = $this->embeddingService->embed($query, $preset);
+
+            if ($queryVector !== null) {
+                $threshold = $this->embeddingService->threshold($preset, 0.3);
+                $results   = [];
+
+                foreach ($items as $item) {
+                    if (!EmbeddingCompat::isCompatible($item, $model)) {
+                        continue;
+                    }
+                    $sim = $this->embeddingService->cosineSimilarity($queryVector, $item->embedding);
+                    if ($sim >= $threshold) {
+                        $results[] = ['document' => $item, 'similarity' => $sim];
+                    }
+                }
+
+                usort($results, fn ($a, $b) => $b['similarity'] <=> $a['similarity']);
+                $results = array_slice($results, 0, $limit);
+
+                // TF-IDF for items that still have no usable vector
+                $rest = $items->filter(fn (SkillItem $i) => !EmbeddingCompat::isCompatible($i, $model));
+                if ($rest->isNotEmpty() && count($results) < $limit) {
+                    foreach ($this->tfIdfService->findSimilar($query, $rest, $limit - count($results), 0.05, false) as $r) {
+                        $results[] = $r;
+                    }
+                }
+
+                return $results;
+            }
+        }
+
+        return $this->tfIdfService->findSimilar($query, $items, $limit, 0.05, false);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function backfillEmbeddings(AiPreset $preset, int $limit = 50, bool $includeUnknown = false): array
+    {
+        if (!$this->embeddingService->isAvailable($preset)) {
+            return ['processed' => 0, 'failed' => 0, 'remaining' => 0];
+        }
+
+        $model   = $this->embeddingService->modelKey($preset);
+        $pending = fn () => EmbeddingCompat::needsEmbedding(
+            $this->skillItemModel->newQuery()->whereHas('skill', fn ($q) => $q->where('preset_id', $preset->id)),
+            $model,
+            $includeUnknown
+        );
+
+        $processed = $failed = 0;
+        do {
+            $batch  = $pending()->orderBy('id')->limit(min(50, $limit - $processed - $failed))->get();
+            $result = $this->embedItems($batch, $preset);
+            $processed += $result['processed'];
+            $failed    += $result['failed'];
+        } while ($batch->isNotEmpty() && $result['processed'] > 0 && ($processed + $failed) < $limit);
+
+        return ['processed' => $processed, 'failed' => $failed, 'remaining' => $pending()->count()];
     }
 
     /**

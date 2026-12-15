@@ -8,6 +8,8 @@ use App\Models\AiPreset;
 use App\Models\JournalEntry;
 use App\Models\PersonMemory;
 use App\Models\VectorMemory;
+use App\Contracts\Agent\Skills\SkillServiceInterface;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use App\Services\Agent\VectorMemory\EmbeddingVectorMemoryService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
@@ -31,6 +33,8 @@ class EmbedVectorMemoryCommand extends Command
         {--all       : Migrate all presets that have an embedding capability configured}
         {--journal   : Also backfill journal entries (in addition to vector memories)}
         {--persons   : Also backfill person memory facts (in addition to vector memories)}
+        {--skills    : Also backfill skill items (in addition to vector memories)}
+        {--reembed-unknown : Also re-embed vectors whose model was never recorded (written before embedding_model existed)}
         {--batch=50  : Records per API batch (default: 50)}
         {--sleep=1000: Milliseconds to sleep between batches (default: 1000)}
         {--dry-run   : Show what would be migrated without making API calls}';
@@ -41,6 +45,7 @@ class EmbedVectorMemoryCommand extends Command
         protected EmbeddingVectorMemoryService $vectorMemoryService,
         protected EmbeddingServiceInterface    $embeddingService,
         protected PresetServiceInterface       $presetService,
+        protected SkillServiceInterface        $skillService,
         protected JournalEntry                 $journalModel,
         protected PersonMemory                 $personModel,
     ) {
@@ -88,6 +93,13 @@ class EmbedVectorMemoryCommand extends Command
                 $totalProcessed += $pp;
                 $totalFailed    += $pf;
             }
+
+            if ($this->option('skills') && !$dryRun) {
+                $result = $this->skillService->backfillEmbeddings($preset, PHP_INT_MAX, (bool) $this->option('reembed-unknown'));
+                $this->line("<info>[{$preset->getName()} / skills]</info> processed: {$result['processed']}, failed: {$result['failed']}.");
+                $totalProcessed += $result['processed'];
+                $totalFailed    += $result['failed'];
+            }
         }
 
         $this->newLine();
@@ -104,9 +116,7 @@ class EmbedVectorMemoryCommand extends Command
         int      $sleepMs,
         bool     $dryRun,
     ): array {
-        $total = VectorMemory::where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->count();
+        $total = $this->pending(VectorMemory::query()->where('preset_id', $preset->id), $preset)->count();
 
         if ($total === 0) {
             $this->line("<info>[{$preset->getName()}]</info> All records already have embeddings. Skipping.");
@@ -138,7 +148,11 @@ class EmbedVectorMemoryCommand extends Command
         $bar->start();
 
         do {
-            $result = $this->vectorMemoryService->backfillEmbeddings($preset, $batchSize);
+            $result = $this->vectorMemoryService->backfillEmbeddings(
+                $preset,
+                $batchSize,
+                (bool) $this->option('reembed-unknown')
+            );
 
             $processed += $result['processed'];
             $failed    += $result['failed'];
@@ -149,6 +163,11 @@ class EmbedVectorMemoryCommand extends Command
 
             if ($result['remaining'] > 0 && $sleepMs > 0) {
                 usleep($sleepMs * 1000);
+            }
+
+            if ($result['processed'] === 0) {
+                // Nothing succeeded this batch — retrying would loop forever.
+                break;
             }
 
         } while ($result['remaining'] > 0);
@@ -172,9 +191,7 @@ class EmbedVectorMemoryCommand extends Command
         int      $sleepMs,
         bool     $dryRun,
     ): array {
-        $total = JournalEntry::where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->count();
+        $total = $this->pending(JournalEntry::query()->where('preset_id', $preset->id), $preset)->count();
 
         $name = $preset->getName();
 
@@ -201,8 +218,8 @@ class EmbedVectorMemoryCommand extends Command
         $remaining = $total;
 
         do {
-            $entries = JournalEntry::where('preset_id', $preset->id)
-                ->whereNull('embedding')
+            $entries = $this->pending(JournalEntry::query()->where('preset_id', $preset->id), $preset)
+                ->orderBy('id')
                 ->limit($batchSize)
                 ->get();
 
@@ -210,12 +227,18 @@ class EmbedVectorMemoryCommand extends Command
                 break;
             }
 
+            $before = $processed;
+
             foreach ($entries as $entry) {
                 $text   = $entry->summary . ($entry->details ? ' ' . $entry->details : '');
                 $vector = $this->embeddingService->embed($text, $preset);
 
                 if ($vector !== null) {
-                    $entry->update(['embedding' => $vector, 'embedding_dim' => count($vector)]);
+                    $entry->update([
+                        'embedding'       => $vector,
+                        'embedding_dim'   => count($vector),
+                        'embedding_model' => $this->embeddingService->modelKey($preset),
+                    ]);
                     $processed++;
                 } else {
                     $failed++;
@@ -226,7 +249,11 @@ class EmbedVectorMemoryCommand extends Command
             $bar->setMessage((string) $failed, 'failed');
             $bar->advance($entries->count());
 
-            $remaining = JournalEntry::where('preset_id', $preset->id)->whereNull('embedding')->count();
+            if ($processed === $before) {
+                break; // nothing succeeded — retrying would loop forever
+            }
+
+            $remaining = $this->pending(JournalEntry::query()->where('preset_id', $preset->id), $preset)->count();
 
             if ($remaining > 0 && $sleepMs > 0) {
                 usleep($sleepMs * 1000);
@@ -248,9 +275,7 @@ class EmbedVectorMemoryCommand extends Command
         int      $sleepMs,
         bool     $dryRun,
     ): array {
-        $total = PersonMemory::where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->count();
+        $total = $this->pending(PersonMemory::query()->where('preset_id', $preset->id), $preset)->count();
 
         $name = $preset->getName();
 
@@ -276,8 +301,8 @@ class EmbedVectorMemoryCommand extends Command
         $failed    = 0;
 
         do {
-            $facts = PersonMemory::where('preset_id', $preset->id)
-                ->whereNull('embedding')
+            $facts = $this->pending(PersonMemory::query()->where('preset_id', $preset->id), $preset)
+                ->orderBy('id')
                 ->limit($batchSize)
                 ->get();
 
@@ -285,11 +310,17 @@ class EmbedVectorMemoryCommand extends Command
                 break;
             }
 
+            $before = $processed;
+
             foreach ($facts as $fact) {
                 $vector = $this->embeddingService->embed($fact->content, $preset);
 
                 if ($vector !== null) {
-                    $fact->update(['embedding' => $vector, 'embedding_dim' => count($vector)]);
+                    $fact->update([
+                        'embedding'       => $vector,
+                        'embedding_dim'   => count($vector),
+                        'embedding_model' => $this->embeddingService->modelKey($preset),
+                    ]);
                     $processed++;
                 } else {
                     $failed++;
@@ -300,7 +331,11 @@ class EmbedVectorMemoryCommand extends Command
             $bar->setMessage((string) $failed, 'failed');
             $bar->advance($facts->count());
 
-            $remaining = PersonMemory::where('preset_id', $preset->id)->whereNull('embedding')->count();
+            if ($processed === $before) {
+                break; // nothing succeeded — retrying would loop forever
+            }
+
+            $remaining = $this->pending(PersonMemory::query()->where('preset_id', $preset->id), $preset)->count();
 
             if ($remaining > 0 && $sleepMs > 0) {
                 usleep($sleepMs * 1000);
@@ -316,6 +351,19 @@ class EmbedVectorMemoryCommand extends Command
         }
 
         return [$processed, $failed];
+    }
+
+    /**
+     * Rows to (re)embed: no vector, another model's vector, and — with
+     * --reembed-unknown — vectors whose model was never recorded.
+     */
+    private function pending(\Illuminate\Database\Eloquent\Builder $query, AiPreset $preset): \Illuminate\Database\Eloquent\Builder
+    {
+        return EmbeddingCompat::needsEmbedding(
+            $query,
+            $this->embeddingService->modelKey($preset),
+            (bool) $this->option('reembed-unknown')
+        );
     }
 
     // ── Preset resolution ─────────────────────────────────────────────────────

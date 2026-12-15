@@ -105,7 +105,16 @@ interface SkillServiceInterface
     public function listSkills(AiPreset $preset): array;
 
     /**
-     * Search skill items by semantic similarity using TF-IDF.
+     * Embed skill items that have no usable vector for the current model.
+     * $includeUnknown also re-embeds vectors whose model was never recorded.
+     *
+     * @return array{processed: int, failed: int, remaining: int}
+     */
+    public function backfillEmbeddings(AiPreset $preset, int $limit = 50, bool $includeUnknown = false): array;
+
+    /**
+     * Search skill items by meaning: embedding cosine when the preset has an
+     * embedding capability, TF-IDF otherwise and as a supplement.
      *
      * @param AiPreset $preset
      * @param string   $query

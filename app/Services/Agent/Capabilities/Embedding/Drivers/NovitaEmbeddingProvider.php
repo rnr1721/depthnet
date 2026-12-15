@@ -34,6 +34,7 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
     private string $apiKey;
     private string $baseUrl;
     private string $model;
+    private ?float $relevanceFloor;
     private ?int   $resolvedDimension = null;
 
     public function __construct(
@@ -47,6 +48,12 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
             '/'
         );
         $this->model   = $config['model'] ?? 'baai/bge-m3';
+
+        // Stored as a percentage (0–100) — the form takes whole numbers.
+        $floor = $config['relevance_floor'] ?? null;
+        $this->relevanceFloor = ($floor === null || $floor === '')
+            ? null
+            : max(0.0, min(1.0, ((float) $floor) / 100));
     }
 
     // -------------------------------------------------------------------------
@@ -93,6 +100,16 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
                     'intfloat/e5-mistral-7b-instruct'    => 'E5 Mistral 7B (4096 dim, high quality)',
                 ],
             ],
+            'relevance_floor' => [
+                'type'        => 'number',
+                'label'       => 'Relevance floor (%)',
+                'description' => 'Matches below this similarity are treated as noise and not returned. '
+                    . 'Models differ: for some, unrelated texts already score 30–50%. Empty = each memory '
+                    . 'store keeps its own default. Measure it on real memory: php artisan embedding:calibrate.',
+                'min'         => 0,
+                'max'         => 100,
+                'required'    => false,
+            ],
         ];
     }
 
@@ -136,6 +153,16 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
         }
 
         return $this->request(array_values($texts));
+    }
+
+    public function getModelName(): string
+    {
+        return $this->model;
+    }
+
+    public function getRelevanceFloor(): ?float
+    {
+        return $this->relevanceFloor;
     }
 
     public function getDimension(): int

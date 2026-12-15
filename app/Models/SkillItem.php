@@ -15,10 +15,15 @@ class SkillItem extends Model implements TfIdfDocumentInterface
         'number',
         'content',
         'tfidf_vector',
+        'embedding',
+        'embedding_dim',
+        'embedding_model',
     ];
 
     protected $casts = [
-        'tfidf_vector' => 'array',
+        'tfidf_vector'  => 'array',
+        'embedding'     => 'array',
+        'embedding_dim' => 'integer',
     ];
 
     public function skill(): BelongsTo

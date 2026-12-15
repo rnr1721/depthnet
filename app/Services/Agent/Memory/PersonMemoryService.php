@@ -2,6 +2,7 @@
 
 namespace App\Services\Agent\Memory;
 
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use App\Contracts\Agent\Capabilities\EmbeddingServiceInterface;
 use App\Contracts\Agent\Memory\PersonMemoryServiceInterface;
 use App\Contracts\Agent\Plugins\TfIdfServiceInterface;
@@ -551,14 +552,18 @@ class PersonMemoryService implements PersonMemoryServiceInterface
             $queryVector = $this->embeddingService->embed($query, $preset);
 
             if ($queryVector !== null) {
-                $withEmbedding    = $records->filter(fn ($r) => !empty($r->embedding));
-                $withoutEmbedding = $records->filter(fn ($r) => empty($r->embedding));
+                // Vectors of another model can't be compared — they go to the
+                // TF-IDF supplement like records without an embedding.
+                $model            = $this->embeddingService->modelKey($preset);
+                $threshold        = $this->embeddingService->threshold($preset, 0.3);
+                $withEmbedding    = $records->filter(fn ($r) => EmbeddingCompat::isCompatible($r, $model));
+                $withoutEmbedding = $records->filter(fn ($r) => !EmbeddingCompat::isCompatible($r, $model));
 
                 $results = [];
 
                 foreach ($withEmbedding as $record) {
-                    $score = $this->cosineSimilarity($queryVector, $record->embedding);
-                    if ($score >= 0.3) {
+                    $score = $this->embeddingService->cosineSimilarity($queryVector, $record->embedding);
+                    if ($score >= $threshold) {
                         $results[] = ['record' => $record, 'score' => $score];
                     }
                 }
@@ -621,6 +626,7 @@ class PersonMemoryService implements PersonMemoryServiceInterface
             $record->update([
                 'embedding'     => $vector,
                 'embedding_dim' => count($vector),
+                'embedding_model' => $this->embeddingService->modelKey($preset),
             ]);
 
         } catch (\Throwable $e) {
@@ -629,23 +635,6 @@ class PersonMemoryService implements PersonMemoryServiceInterface
                 'error'     => $e->getMessage(),
             ]);
         }
-    }
-
-    private function cosineSimilarity(array $a, array $b): float
-    {
-        $dot  = 0.0;
-        $normA = 0.0;
-        $normB = 0.0;
-
-        $len = min(count($a), count($b));
-        for ($i = 0; $i < $len; $i++) {
-            $dot   += $a[$i] * $b[$i];
-            $normA += $a[$i] * $a[$i];
-            $normB += $b[$i] * $b[$i];
-        }
-
-        $denom = sqrt($normA) * sqrt($normB);
-        return $denom > 0 ? $dot / $denom : 0.0;
     }
 
     // -------------------------------------------------------------------------

@@ -81,6 +81,10 @@ php artisan vectormemory:embed --preset=1 --journal # Also backfill journal entr
 php artisan vectormemory:embed --all --journal --persons
 php artisan vectormemory:embed --all               # All presets with embedding configured
 php artisan vectormemory:embed --preset=1 --persons --dry-run
+php artisan vectormemory:embed --preset=1 --journal --persons --skills --reembed-unknown  # Re-embed everything with the current model
+
+php artisan embedding:calibrate 1                  # Measure similarity noise on real memory → relevance floor
+php artisan embedding:calibrate 1 --probe="what do I know about Sergey"
 
 php artisan depthnet:backfill-message-kind --dry-run   # Mark historical messages as input/continue/recap for the context window
 php artisan depthnet:backfill-message-kind --preset=4  # One preset

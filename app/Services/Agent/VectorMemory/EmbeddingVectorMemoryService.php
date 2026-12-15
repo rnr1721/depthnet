@@ -7,6 +7,7 @@ use App\Contracts\Agent\PulseServiceInterface;
 use App\Contracts\Agent\Search\SearchDateParserInterface;
 use App\Models\AiPreset;
 use App\Models\VectorMemory;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingService;
 use App\Services\Agent\Capabilities\Embedding\Traits\ScansEmbeddingsTopK;
 use Psr\Log\LoggerInterface;
@@ -174,7 +175,8 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
             }
 
             $searchLimit = $config['search_limit'] ?? 5;
-            $threshold   = $config['similarity_threshold'] ?? 0.2;
+            $threshold   = $this->embeddingService->threshold($preset, $config['similarity_threshold'] ?? 0.2);
+            $model       = $this->embeddingService->modelKey($preset);
 
             // Try embedding search first
             $queryEmbedding = $this->embeddingService->embed($cleanQuery, $preset);
@@ -199,7 +201,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
             // Stream embeddings and keep only the best matches — never the
             // whole memory in PHP (see ScansEmbeddingsTopK).
             $scan = $this->scanEmbeddingTopK(
-                query:         $this->memoryBaseQuery($preset, $memQuery),
+                query:         EmbeddingCompat::compatible($this->memoryBaseQuery($preset, $memQuery), $model),
                 vectors:       ['q' => $queryEmbedding],
                 keep:          $searchLimit,
                 minSimilarity: $threshold,
@@ -207,7 +209,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
                 accept:        $this->pulseRowFilter($memQuery),
             );
             $topScores        = $scan['top']['q'] ?? [];
-            $withoutEmbedding = $this->loadWithoutEmbedding($preset, $memQuery);
+            $withoutEmbedding = $this->loadWithoutEmbedding($preset, $memQuery, $model);
             $totalSearched    = $scan['scanned'] + $withoutEmbedding->count();
 
             if ($totalSearched === 0) {
@@ -299,18 +301,23 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
      * @param  int       $batchSize  Records to process per call.
      * @return array{processed: int, failed: int, remaining: int}
      */
-    public function backfillEmbeddings(AiPreset $preset, int $batchSize = 50): array
+    public function backfillEmbeddings(AiPreset $preset, int $batchSize = 50, bool $includeUnknown = false): array
     {
         if (!$this->embeddingService->isAvailable($preset)) {
             return ['processed' => 0, 'failed' => 0, 'remaining' => 0,
                     'error' => 'No active embedding capability config for this preset.'];
         }
 
-        $memories = $this->vectorMemoryModel
-            ->where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->limit($batchSize)
-            ->get();
+        // Missing vectors, vectors of another model, and — on request —
+        // legacy vectors whose model was never recorded.
+        $model   = $this->embeddingService->modelKey($preset);
+        $pending = fn () => EmbeddingCompat::needsEmbedding(
+            $this->vectorMemoryModel->newQuery()->where('preset_id', $preset->id),
+            $model,
+            $includeUnknown
+        );
+
+        $memories = $pending()->orderBy('id')->limit($batchSize)->get();
 
         $processed = $failed = 0;
 
@@ -320,10 +327,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
                 : $failed++;
         }
 
-        $remaining = $this->vectorMemoryModel
-            ->where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->count();
+        $remaining = $pending()->count();
 
         $this->logger->info('EmbeddingVectorMemoryService: backfill batch done.', [
             'preset_id' => $preset->id,
@@ -356,6 +360,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
             $memory->update([
                 'embedding'     => $vector,
                 'embedding_dim' => count($vector),
+                'embedding_model' => $this->embeddingService->modelKey($preset),
             ]);
 
             return true;

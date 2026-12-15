@@ -230,9 +230,34 @@ php artisan vectormemory:embed --all --batch=25 --sleep=2000
 php artisan vectormemory:embed --preset=1 --dry-run
 ```
 
-The command processes records in batches and shows a progress bar. If some records fail (e.g. due to a temporary API error), just re-run — it skips records that already have an embedding.
+The command processes records in batches and shows a progress bar. If some records fail (e.g. due to a temporary API error), just re-run — it skips records that already have an embedding. A batch in which nothing succeeds stops the run instead of retrying forever.
 
 > **Note:** The embedding capability must be configured for the preset before running this command. Set it up at Admin → Capabilities → Embedding.
+
+### Embedding model per record
+
+Every stored vector records the model that produced it (`embedding_model`, e.g. `novita:baai/bge-m3`). Vectors of different models are not comparable — even at the same dimension (bge-m3, gte-large and bge-large-en are all 1024-dim) — so search only compares vectors of the preset's current model. Records with another model's vector are searched by TF-IDF until they are re-embedded, and `vectormemory:embed` re-embeds them.
+
+Records written before this column existed have no model recorded; they are assumed to belong to the current model. After changing the model, or to be sure, re-embed them too:
+
+```bash
+php artisan vectormemory:embed --preset=1 --journal --persons --skills --reembed-unknown
+```
+
+### Relevance floor
+
+Vector search always returns the nearest records — for a query about something the agent never heard of, too. Where "unrelated" sits depends on the model: for some, unrelated texts already score 30–50%. The embedding capability's **Relevance floor (%)** raises every memory store's threshold to that value (vector memory, journal, person facts, skills; a store's own higher default is kept). Empty = each store keeps its default.
+
+Measure it on real memory rather than guessing:
+
+```bash
+php artisan embedding:calibrate 1
+php artisan embedding:calibrate 1 --probe="what do I know about Sergey" --probe="how did we fix the server"
+```
+
+The command reports how similar random pairs of stored notes are, and the top matches for nonsense probes (noise by definition) and for your real questions. The floor belongs above the nonsense scores and below the real ones; the command suggests a starting value.
+
+Recall shows the similarity of notes and episodes found by meaning, e.g. `(63%)`, so an agent can tell a weak nearest neighbour from a real memory.
 
 ---
 

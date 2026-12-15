@@ -364,9 +364,10 @@ class KnowledgeRouter
 
         // ── episodes (journal) ───────────────────────────────────────────────
         if (isset($want['episodes'])) {
-            $entries = $this->safe(fn () => $this->journalService->searchEntries($preset, $query, $perSource)) ?? [];
-            $first   = true;
-            foreach ($entries as $entry) {
+            $scored = $this->safe(fn () => $this->journalService->searchEntriesScored($preset, $query, $perSource)) ?? [];
+            $first  = true;
+            foreach ($scored as $hit) {
+                $entry = $hit['entry'];
                 $key = 'journal:' . $entry->id;
                 if (isset($seen[$key])) {
                     continue;
@@ -389,7 +390,8 @@ class KnowledgeRouter
                         . ' (' . $this->relativeDate($recordedAt) . ')] ';
                 }
 
-                $line = $when . $this->clip((string) ($entry->summary ?? ''));
+                $line = $when . $this->similarityTag($hit['similarity'] ?? null)
+                    . $this->clip((string) ($entry->summary ?? ''));
 
                 $meta = array_filter([
                     $entry->type ?? null,
@@ -404,12 +406,9 @@ class KnowledgeRouter
                     $line .= ' — ' . $this->clip($details, 140);
                 }
 
-                // searchEntries returns semantic matches ranked first, then a
-                // few recent entries blended into the tail — WITHOUT scores, so
-                // we can't label each line's relevance. What we CAN state
-                // honestly: the first result is the strongest match. Marking it
-                // lets the agent trust the head and treat the tail as possibly
-                // recency-blended, instead of inferring that by observation.
+                // The first result is the strongest match; ★ marks it. Embedding
+                // matches also carry their similarity "(NN%)" so a weak nearest
+                // neighbour isn't mistaken for a real hit.
                 $prefix = $first ? '★ ' : '• ';
                 $first  = false;
 
@@ -665,8 +664,14 @@ class KnowledgeRouter
                 continue;
             }
             $seen[$key] = true;
-            // The id lets the agent forget exactly this note later.
-            $lines[] = '• [#' . $memory->id . '] ' . $this->clip($memory->getTextContent());
+            // The id lets the agent forget exactly this note later; the
+            // similarity lets it see a weak match for what it is — vector
+            // search always returns its nearest neighbours, related or not.
+            $similarity = str_starts_with((string) ($r['source'] ?? ''), 'embedding')
+                ? ($r['similarity'] ?? null)
+                : null;
+            $lines[] = '• [#' . $memory->id . '] ' . $this->similarityTag($similarity)
+                . $this->clip($memory->getTextContent());
         }
         return $lines;
     }
@@ -895,6 +900,15 @@ class KnowledgeRouter
             $this->logger->warning('KnowledgeRouter recall source failed: ' . $e->getMessage());
             return null;
         }
+    }
+
+    /**
+     * "(63%) " for an embedding match, '' when there is no comparable score
+     * (TF-IDF matches, time-window listings, graph bridges).
+     */
+    private function similarityTag(?float $similarity): string
+    {
+        return $similarity === null ? '' : '(' . (int) round($similarity * 100) . '%) ';
     }
 
     private function clip(string $s, int $len = 200): string

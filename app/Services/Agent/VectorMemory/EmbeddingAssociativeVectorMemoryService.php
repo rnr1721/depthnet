@@ -75,6 +75,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
     // ── Composite scoring (mirrors VectorMemoryAssociativeService) ────────────
 
     protected const TIME_DECAY_HALF_LIFE_DAYS = 30;
+    protected const TIME_WEIGHT_FLOOR         = 0.7;
     protected const CHAIN_IMPORTANCE_BOOST    = 0.05;
     protected const MAX_IMPORTANCE            = 5.0;
     protected const SATURATION_PENALTY_FACTOR = 0.5;
@@ -149,7 +150,9 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                     'source'          => 'temporal',
                 ])->all();
 
-                $this->updateAccessStats(array_column($results, 'memory'));
+                if ($config['track_access'] ?? true) {
+                    $this->updateAccessStats(array_column($results, 'memory'));
+                }
 
                 return [
                     'success'        => true,
@@ -498,9 +501,9 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             }
 
             // ── Step 7: update access stats ──────────────────────────────────
-            $this->updateAccessStats(
-                collect($result['results'])->pluck('memory')->all()
-            );
+            if ($config['track_access'] ?? true) {
+                $this->updateAccessStats(collect($result['results'])->pluck('memory')->all());
+            }
 
             return array_merge($result, [
                 'total_searched'     => $totalSearched,
@@ -560,12 +563,17 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
     ): float {
         $accessWeight = 1.0 + (log(1 + $accessCount) / log(101));
 
-        if ($lastAccessedAt === null) {
+        // Freshness of the last touch — last recall, or creation if never
+        // recalled. A tie-breaker between TIME_WEIGHT_FLOOR and 1.0, not a
+        // gate: a strong old match still beats a weak fresh one.
+        $lastTouch = $lastAccessedAt ?? $createdAt;
+        if ($lastTouch === null) {
             $timeWeight = 1.0;
         } else {
             $lambda     = log(2) / self::TIME_DECAY_HALF_LIFE_DAYS;
-            $daysSince  = now()->diffInHours($lastAccessedAt) / 24.0;
-            $timeWeight = max(0.1, exp(-$lambda * $daysSince));
+            // Carbon 3: now()->diffInHours($past) is NEGATIVE — measure forward.
+            $daysSince  = max(0.0, $lastTouch->diffInHours(now())) / 24.0;
+            $timeWeight = self::TIME_WEIGHT_FLOOR + (1.0 - self::TIME_WEIGHT_FLOOR) * exp(-$lambda * $daysSince);
         }
 
         $ageInDays         = $createdAt ? max(1, $createdAt->diffInDays(now())) : 1;

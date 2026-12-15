@@ -121,6 +121,48 @@ trait UsesMemorySandbox
             $t->timestamps();
         });
 
+        Schema::create('ontology_nodes', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('preset_id');
+            $t->string('canonical_name', 100);
+            $t->string('class', 50);
+            $t->json('aliases')->nullable();
+            $t->float('weight')->default(1.0);
+            $t->timestamps();
+        });
+        Schema::create('ontology_node_properties', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('node_id');
+            $t->string('key', 100);
+            $t->text('value_scalar')->nullable();
+            $t->unsignedBigInteger('value_node_id')->nullable();
+            $t->timestamp('valid_from')->useCurrent();
+            $t->timestamp('valid_until')->nullable();
+        });
+        Schema::create('ontology_edges', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('preset_id');
+            $t->unsignedBigInteger('source_id');
+            $t->unsignedBigInteger('target_id');
+            $t->string('relation_type', 100);
+            $t->float('weight')->default(1.0);
+            $t->timestamp('valid_from')->useCurrent();
+            $t->timestamp('valid_until')->nullable();
+            $t->timestamp('created_at')->useCurrent();
+        });
+        Schema::create('messages', function (Blueprint $t) {
+            $t->id();
+            $t->string('role');
+            $t->text('content');
+            $t->unsignedBigInteger('from_user_id')->nullable();
+            $t->boolean('is_visible_to_user')->default(true);
+            $t->json('metadata')->nullable();
+            $t->unsignedBigInteger('preset_id')->nullable();
+            $t->boolean('compacted')->default(false);
+            $t->text('system_prompt')->nullable();
+            $t->timestamps();
+        });
+
         $id = DB::table('ai_presets')->insertGetId(['name' => 'test']);
         $this->preset = AiPreset::query()->findOrFail($id);
 

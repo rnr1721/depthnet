@@ -8,6 +8,7 @@ use App\Contracts\Agent\Memory\PersonMemoryServiceInterface;
 use App\Contracts\Agent\Ontology\OntologyServiceInterface;
 use App\Contracts\Agent\Skills\SkillServiceInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryFactoryInterface;
+use App\Services\Agent\VectorMemory\NoteForgetter;
 use App\Models\AiPreset;
 use Psr\Log\LoggerInterface;
 
@@ -43,16 +44,8 @@ use Psr\Log\LoggerInterface;
  */
 class KnowledgeRouter
 {
-    /**
-     * forget-by-content deletes on its own only when the match is
-     * near-verbatim AND clearly ahead of the runner-up. Anything weaker is
-     * answered with candidates + ids and nothing is deleted: deletion is
-     * irreversible, a wrong guess costs a real memory.
-     */
-    private const FORGET_AUTO_THRESHOLD = 0.92;
-    private const FORGET_AUTO_MARGIN    = 0.05;
-    private const FORGET_CANDIDATES     = 5;
-    private const FORGET_MIN_SIMILARITY = 0.3;
+    /** Ontology nodes recall adds from the records it found (see linkedNodes). */
+    private const RECALL_LINKED_NODES = 3;
 
     public function __construct(
         protected JournalServiceInterface       $journalService,
@@ -62,6 +55,7 @@ class KnowledgeRouter
         protected VectorMemoryFactoryInterface  $vectorMemoryFactory,
         protected FileServiceInterface          $fileService,
         protected LoggerInterface               $logger,
+        protected NoteForgetter                 $noteForgetter,
     ) {
     }
 
@@ -215,84 +209,14 @@ class KnowledgeRouter
             return $this->err('forget note needs an "id" or "content" to match.');
         }
 
-        $search = $service->searchVectorMemories($preset, $content, [
-            'search_limit'         => self::FORGET_CANDIDATES,
-            'similarity_threshold' => self::FORGET_MIN_SIMILARITY,
-        ]);
-
-        if (empty($search['success']) || empty($search['results'])) {
-            return $this->err("No note found matching \"{$content}\". Nothing was deleted.");
-        }
-
-        $candidates = $this->forgetCandidates($search['results']);
-
-        if (empty($candidates)) {
-            return $this->err("No note directly matches \"{$content}\". Nothing was deleted.");
-        }
-
-        $top      = $candidates[0];
-        $runnerUp = $candidates[1]['similarity'] ?? 0.0;
-
-        if ($top['similarity'] >= self::FORGET_AUTO_THRESHOLD
-            && ($top['similarity'] - $runnerUp) >= self::FORGET_AUTO_MARGIN
-        ) {
-            return $this->normalize($service->deleteVectorMemory($preset, $top['memory']->id));
-        }
-
-        $lines = array_map(
-            fn (array $c) => sprintf(
-                '• [#%d] (%d%%) %s',
-                $c['memory']->id,
-                (int) round($c['similarity'] * 100),
-                $this->clip($c['memory']->getTextContent())
-            ),
-            $candidates
+        $result = $this->noteForgetter->forgetByContent(
+            $service,
+            $preset,
+            $content,
+            'call forget again with its id: {"op":"forget","nature":"note","args":{"id":N}}'
         );
 
-        return [
-            'success' => true,
-            'message' => "Nothing was deleted — no single note matches \"{$content}\" closely enough.\n"
-                . "Candidates:\n" . implode("\n", $lines) . "\n"
-                . 'To forget one, call forget again with its id: {"op":"forget","nature":"note","args":{"id":N}}',
-        ];
-    }
-
-    /**
-     * Keep only results whose similarity was measured against the query itself.
-     *
-     * Search results also carry associative neighbours (graph hops, TF-IDF
-     * chain steps, cross-domain bridges) and time-window listings: their score
-     * relates to another memory or to nothing at all, so they must never be
-     * picked for deletion.
-     *
-     * @param  array<int, array<string, mixed>> $results
-     * @return array<int, array{memory: \App\Models\VectorMemory, similarity: float}>
-     */
-    private function forgetCandidates(array $results): array
-    {
-        $indirect   = ['temporal', 'embedding_graph_hop', 'cross_domain_bridge'];
-        $candidates = [];
-        $seenIds    = [];
-
-        foreach ($results as $r) {
-            if (in_array($r['source'] ?? null, $indirect, true)) {
-                continue;
-            }
-            if ((int) ($r['chain_step'] ?? 0) > 0) {
-                continue;
-            }
-            $similarity = $r['similarity'] ?? null;
-            $memory     = $r['memory'] ?? ($r['document'] ?? null);
-            if ($similarity === null || $memory === null || isset($seenIds[$memory->id])) {
-                continue;
-            }
-            $seenIds[$memory->id] = true;
-            $candidates[] = ['memory' => $memory, 'similarity' => (float) $similarity];
-        }
-
-        usort($candidates, fn ($a, $b) => $b['similarity'] <=> $a['similarity']);
-
-        return $candidates;
+        return ['success' => $result['success'], 'message' => $result['message']];
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -436,10 +360,15 @@ class KnowledgeRouter
 
         // ── relations (ontology) ─────────────────────────────────────────────
         // Ontology has no free-text semantic search — it matches mentioned
-        // nodes. We feed the query text and snapshot any node it names.
+        // nodes. Nodes named in the query are snapshotted; so are a few nodes
+        // named in the records found above (as RAG already does), so asking
+        // "what happened last week" also brings the people and things those
+        // records involve.
         if (isset($want['relations'])) {
-            $nodes = $this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $query)) ?? [];
-            foreach ($nodes as $node) {
+            $queryNodes = $this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $query)) ?? [];
+            $linked     = $this->linkedNodes($preset, $blocks, $queryNodes);
+
+            foreach (array_merge($queryNodes, $linked) as $node) {
                 $key = 'ontology:' . $node->id;
                 if (isset($seen[$key])) {
                     continue;
@@ -900,6 +829,60 @@ class KnowledgeRouter
             $this->logger->warning('KnowledgeRouter recall source failed: ' . $e->getMessage());
             return null;
         }
+    }
+
+    /**
+     * Ontology nodes named in the records recall already found, beyond those
+     * the query names itself.
+     *
+     * Hubs are skipped: a node named in every found record (the agent's own
+     * name, the main interlocutor) says nothing about this recall and would
+     * add the same snapshot to every answer. At most RECALL_LINKED_NODES,
+     * most specific first (named in the fewest records).
+     *
+     * @param  array<string, string[]> $blocks      recall blocks collected so far
+     * @param  array<int, object>      $queryNodes  nodes the query names
+     * @return array<int, object>
+     */
+    private function linkedNodes(AiPreset $preset, array $blocks, array $queryNodes): array
+    {
+        $lines = [];
+        foreach (['notes', 'episodes', 'people', 'skills'] as $source) {
+            foreach ($blocks[$source] ?? [] as $line) {
+                $lines[] = $line;
+            }
+        }
+        if ($lines === []) {
+            return [];
+        }
+
+        $exclude = [];
+        foreach ($queryNodes as $node) {
+            $exclude[$node->id] = true;
+        }
+
+        $nodes  = [];
+        $counts = [];
+        foreach ($lines as $line) {
+            foreach ($this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $line)) ?? [] as $node) {
+                if (isset($exclude[$node->id])) {
+                    continue;
+                }
+                $nodes[$node->id]  = $node;
+                $counts[$node->id] = ($counts[$node->id] ?? 0) + 1;
+            }
+        }
+
+        $total = count($lines);
+        if ($total >= 3) {
+            $counts = array_filter($counts, fn (int $c) => $c < $total);
+        }
+        asort($counts);
+
+        return array_map(
+            fn ($id) => $nodes[$id],
+            array_slice(array_keys($counts), 0, self::RECALL_LINKED_NODES)
+        );
     }
 
     /**

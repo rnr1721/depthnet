@@ -258,6 +258,7 @@ class RagContextEnricher implements RagContextEnricherInterface
                 $flatSearch  = $flatService->searchVectorMemories($preset, $query, [
                     'search_limit' => $searchLimit,
                     'boost_recent' => true,
+                    'track_access' => false, // automatic retrieval is not recall — see updateAccessStats
                 ]);
 
                 if ($flatSearch['success'] ?? false) {
@@ -708,6 +709,7 @@ class RagContextEnricher implements RagContextEnricherInterface
         $primarySearch  = $primaryService->searchVectorMemories($preset, $query, [
             'search_limit' => $searchLimit,
             'boost_recent' => true,
+            'track_access' => false, // automatic retrieval is not recall — see updateAccessStats
         ]);
 
         $primaryResults = [];
@@ -730,6 +732,7 @@ class RagContextEnricher implements RagContextEnricherInterface
             $flatSearch  = $flatService->searchVectorMemories($preset, $query, [
                 'search_limit' => $searchLimit,
                 'boost_recent' => true,
+                'track_access' => false, // automatic retrieval is not recall — see updateAccessStats
             ]);
 
             if ($flatSearch['success'] ?? false) {

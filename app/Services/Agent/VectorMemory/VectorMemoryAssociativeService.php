@@ -40,6 +40,11 @@ class VectorMemoryAssociativeService extends VectorMemoryService
     protected const TIME_DECAY_HALF_LIFE_DAYS = 30;
 
     /**
+     * Lowest time weight a fully faded memory keeps (see computeCompositeScore).
+     */
+    protected const TIME_WEIGHT_FLOOR = 0.7;
+
+    /**
      * Importance boost applied to each memory touched during associative chain traversal.
      */
     protected const CHAIN_IMPORTANCE_BOOST = 0.05;
@@ -137,7 +142,9 @@ class VectorMemoryAssociativeService extends VectorMemoryService
                 ])->all();
 
                 // Still update access stats — these are real touches
-                $this->updateAccessStats(array_column($results, 'memory'));
+                if ($config['track_access'] ?? true) {
+                    $this->updateAccessStats(array_column($results, 'memory'));
+                }
 
                 return [
                     'success'        => true,
@@ -236,9 +243,9 @@ class VectorMemoryAssociativeService extends VectorMemoryService
             $finalResults = array_slice($chainResults, 0, $searchLimit);
 
             // Update access stats for all touched memories
-            $this->updateAccessStats(
-                collect($finalResults)->pluck('memory')->all()
-            );
+            if ($config['track_access'] ?? true) {
+                $this->updateAccessStats(collect($finalResults)->pluck('memory')->all());
+            }
 
             $filterNote = $hasAnyFilter ? ' within filter window' : '';
             return [
@@ -293,16 +300,19 @@ class VectorMemoryAssociativeService extends VectorMemoryService
         // log(1) = 0 → 1.0, log(101) ≈ 4.6 → ≈ 2.0 at 100 accesses
         $accessWeight = 1.0 + (log(1 + $accessCount) / log(101));
 
-        // Time weight: exponential decay
-        if ($lastAccessedAt === null) {
+        // Time weight: freshness of the last touch — last recall, or creation
+        // if never recalled (a recalled memory must not rank below one that
+        // never was). A tie-breaker, not a gate: it moves the score between
+        // TIME_WEIGHT_FLOOR and 1.0, so a strong old match still beats a weak
+        // fresh one.
+        $lastTouch = $lastAccessedAt ?? $createdAt;
+        if ($lastTouch === null) {
             $timeWeight = 1.0;
         } else {
-            $daysSinceAccess = now()->diffInHours($lastAccessedAt) / 24.0;
-            $lambda          = log(2) / self::TIME_DECAY_HALF_LIFE_DAYS;
-            $timeWeight      = exp(-$lambda * $daysSinceAccess);
-
-            // Floor at 0.1 so even old memories can surface if highly relevant
-            $timeWeight = max(0.1, $timeWeight);
+            // Carbon 3: now()->diffInHours($past) is NEGATIVE — measure forward.
+            $daysSinceTouch = max(0.0, $lastTouch->diffInHours(now())) / 24.0;
+            $lambda         = log(2) / self::TIME_DECAY_HALF_LIFE_DAYS;
+            $timeWeight     = self::TIME_WEIGHT_FLOOR + (1.0 - self::TIME_WEIGHT_FLOOR) * exp(-$lambda * $daysSinceTouch);
         }
 
         $ageInDays         = $createdAt ? max(1, $createdAt->diffInDays(now())) : 1;
@@ -381,7 +391,7 @@ class VectorMemoryAssociativeService extends VectorMemoryService
             if ($memory->last_accessed_at === null) {
                 $timeWeight = 0.5; // Never accessed — moderate penalty
             } else {
-                $daysSince  = now()->diffInHours($memory->last_accessed_at) / 24.0;
+                $daysSince  = max(0.0, $memory->last_accessed_at->diffInHours(now())) / 24.0;
                 $lambda     = log(2) / self::TIME_DECAY_HALF_LIFE_DAYS;
                 $timeWeight = max(0.01, exp(-$lambda * $daysSince));
             }

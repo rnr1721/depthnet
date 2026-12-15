@@ -120,6 +120,8 @@ class VectorMemoryController extends Controller
             if ($request->filled('search')) {
                 // Inject domain filter into search config so the service applies it
                 $searchConfig = $config;
+                // A human browsing memory in the admin is not the agent recalling it.
+                $searchConfig['track_access'] = false;
                 if ($domainFilter !== null) {
                     $searchConfig['domains'] = [$domainFilter];
                 }

@@ -61,14 +61,26 @@ turns live.
 ### Nothing is deleted
 
 Folded messages don't leave the database — they leave the *active window*. They
-stay visible to you in the chat, and reachable by the agent through its memory
-substrate (journal + associative/vector recall). The recap is **also written to
-the journal**, so even if the agent crystallised nothing itself, it still
-remembers *that* a conversation happened and roughly what about. If a specific
-detail the recap dropped is later needed, the agent pulls it from memory.
+stay visible to you in the chat. The recap is **also written to the journal**,
+so even if the agent crystallised nothing itself, it still remembers *that* a
+conversation happened and roughly what about.
+
+The raw folded messages are **not** indexed for recall — recall finds the recap
+and whatever the agent remembered itself, not the transcript. When a detail the
+recap dropped is needed, the agent reads the fold back:
+
+```
+[compact unfold][/compact]        latest fold, page 1
+[compact unfold]2[/compact]       the fold before it
+[compact unfold]2 | 3[/compact]   page 3 of that fold
+```
+
+(tool_calls mode: `compact` with `method: "unfold"`.) The recap keeps the id
+range it replaced, so the transcript comes back exactly, paged at ~8k characters,
+long messages clipped.
 
 That's what makes compaction safe: it's a *visibility* change, not a memory
-loss. The window shrinks; the memory doesn't.
+loss. The window shrinks; the transcript stays reachable.
 
 ### Two triggers — and they fold differently
 

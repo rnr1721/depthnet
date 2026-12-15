@@ -158,7 +158,7 @@ Any method name that is not one of the known commands below (`search`, `recent`,
 | Command | Description |
 |---|---|
 | `[vectormemory delete]42[/vectormemory]` | Delete by ID |
-| `[vectormemory delete]some content[/vectormemory]` | Delete by content search (finds best match) |
+| `[vectormemory delete]some content[/vectormemory]` | Delete by content — only a near-verbatim match is deleted; otherwise candidates with ids are returned and nothing is deleted |
 | `[vectormemory purge]work[/vectormemory]` | Permanently delete all records of the `work` domain (gated by **Allow agent to purge a domain**) |
 | `[vectormemory clear]work[/vectormemory]` | Shorthand for purge — same as above |
 | `[vectormemory clear][/vectormemory]` | Wipe ALL vector memories for this preset (gated by **Allow agent to clear ALL memories**) |

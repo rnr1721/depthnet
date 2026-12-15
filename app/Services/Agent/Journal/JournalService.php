@@ -77,6 +77,9 @@ class JournalService implements JournalServiceInterface
      */
     private const TFIDF_FALLBACK_WINDOW = 2000;
 
+    /** Lowest recency weight an old entry keeps (see timeDecay). */
+    private const TIME_WEIGHT_FLOOR = 0.7;
+
     public function __construct(
         protected TfIdfServiceInterface          $tfIdfService,
         protected EmbeddingServiceInterface      $embeddingService,
@@ -651,14 +654,16 @@ class JournalService implements JournalServiceInterface
     }
 
     /**
-     * Exponential time decay based on recorded_at.
-     * Half-life: 30 days. Floor: 0.1 — old entries can still surface if highly relevant.
+     * Recency weight for ranking: 1.0 for now, sliding to TIME_WEIGHT_FLOOR
+     * with a 30-day half-life. A tie-breaker, not a gate — a precise old
+     * entry must still beat a vague recent one; "what happened in spring"
+     * has the date filter for that.
      */
     private function timeDecay(Carbon $recordedAt): float
     {
         $daysSince = max(0, now()->diffInHours($recordedAt, false) * -1) / 24.0;
         $lambda    = log(2) / 30.0;
-        return max(0.1, exp(-$lambda * $daysSince));
+        return self::TIME_WEIGHT_FLOOR + (1.0 - self::TIME_WEIGHT_FLOOR) * exp(-$lambda * $daysSince);
     }
 
     // -------------------------------------------------------------------------

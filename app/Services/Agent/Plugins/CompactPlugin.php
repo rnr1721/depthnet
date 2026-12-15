@@ -4,6 +4,7 @@ namespace App\Services\Agent\Plugins;
 
 use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\Plugins\PluginMetadataServiceInterface;
+use App\Models\Message;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
@@ -25,9 +26,13 @@ use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
  *   [compact]task-state[/compact]       — consolidate, bias toward task-state
  *   [compact]salience[/compact]         — consolidate, bias toward what mattered
  *
+ *   [compact unfold][/compact]          — read back the raw messages of the latest fold
+ *   [compact unfold]2[/compact]         — the fold before that; "2 | 3" = its page 3
+ *
  * Usage (tool_calls mode):
  *   compact(content: "")                — consolidate now
  *   compact(content: "task-state")      — with a focus hint
+ *   compact(method: "unfold", content: "")
  *
  * The focus string is forwarded to the compressor prompt AND selects the
  * journal entry type for this one pass (task/state → observation, salience/
@@ -49,8 +54,15 @@ class CompactPlugin implements CommandPluginInterface
     public const META_PENDING = 'pending';
     public const META_FOCUS   = 'focus';
 
+    /** Characters of folded transcript returned per unfold page. */
+    private const UNFOLD_PAGE_CHARS = 8000;
+
+    /** Any single message is clipped to this in an unfold. */
+    private const UNFOLD_MESSAGE_CHARS = 1500;
+
     public function __construct(
         protected PluginMetadataServiceInterface $pluginMetadataService,
+        protected Message $messageModel,
     ) {
     }
 
@@ -64,7 +76,8 @@ class CompactPlugin implements CommandPluginInterface
         return 'Consolidate the current conversation into memory and clear the working window. '
             . 'Use on a logical boundary — a topic closed, a task done — to keep a continuous sense '
             . 'of self without carrying the whole raw context. Your summary is kept; details remain '
-            . 'reachable from memory.';
+            . 'reachable: the recap goes to the journal, and the raw messages of a fold can be read back '
+            . 'with unfold.';
     }
 
     public function getInstructions(array $config = []): array
@@ -75,7 +88,10 @@ class CompactPlugin implements CommandPluginInterface
             'With a focus on what mattered: [compact]salience[/compact]',
             'Takes effect at the start of the next cycle: the window is folded into a first-person '
                 . 'recap and cleared, and your recap returns as the opening of the fresh window. '
-                . 'Nothing is lost — the folded messages stay in memory (journal + associative recall).',
+                . 'The recap is kept in the journal; the raw messages are not searchable by recall, '
+                . 'but you can read them back:',
+            'Read the raw messages of the latest fold: [compact unfold][/compact]',
+            'The fold before it: [compact unfold]2[/compact] — page 3 of it: [compact unfold]2 | 3[/compact]',
         ];
     }
 
@@ -85,16 +101,24 @@ class CompactPlugin implements CommandPluginInterface
             'name'        => self::PLUGIN_NAME,
             'description' => 'Consolidate the current conversation into memory and clear the working '
                 . 'window, keeping a first-person recap. Use on a logical boundary (topic closed, task '
-                . 'done). Takes effect at the start of the next cycle. Nothing is lost — folded messages '
-                . 'remain reachable via journal and associative memory.',
+                . 'done). Takes effect at the start of the next cycle. The recap goes to the journal; '
+                . 'the raw folded messages are not searchable by recall, but method "unfold" reads them back.',
             'parameters'  => [
                 'type'       => 'object',
                 'properties' => [
+                    'method' => [
+                        'type'        => 'string',
+                        'description' => 'execute (default): consolidate now. unfold: read back the raw '
+                            . 'messages of an earlier fold.',
+                        'enum'        => ['execute', 'unfold'],
+                    ],
                     'content' => [
                         'type'        => 'string',
-                        'description' => 'Optional focus hint: "task-state" to preserve active '
+                        'description' => 'execute: optional focus hint — "task-state" to preserve active '
                             . 'constraints/decisions/IDs, "salience" to preserve affect and what was '
-                            . 'left unresolved. Leave empty to follow the current context mode.',
+                            . 'left unresolved; empty follows the current context mode. '
+                            . 'unfold: which fold, counting back — empty or "1" = latest, "2" = the one '
+                            . 'before; add " | N" for page N of a long fold, e.g. "2 | 3".',
                     ],
                 ],
                 'required'   => [],
@@ -136,6 +160,78 @@ class CompactPlugin implements CommandPluginInterface
         }
 
         return 'Consolidation scheduled for the next cycle.';
+    }
+
+    /**
+     * Read back the raw messages a fold replaced with its recap.
+     *
+     * The recap stores the id range it folded (metadata.compaction.from_id /
+     * to_id); those messages stay in the database marked compacted. Content:
+     * "" or "1" = latest fold, "2" = the one before, "2 | 3" = page 3 of it.
+     */
+    public function unfold(string $content, PluginExecutionContext $context): string
+    {
+        if (!$context->enabled) {
+            return 'Error: Compact plugin is disabled.';
+        }
+
+        [$which, $page] = array_pad(array_map('trim', explode('|', $content, 2)), 2, '');
+        $which = max(1, (int) ($which !== '' ? $which : 1));
+        $page  = max(1, (int) ($page !== '' ? $page : 1));
+
+        $recap = $this->messageModel->newQuery()
+            ->forPreset($context->preset->getId())
+            ->where('metadata->source', Message::SOURCE_COMPACTION)
+            ->orderByDesc('id')
+            ->skip($which - 1)
+            ->first();
+
+        $range = $recap?->metadata['compaction'] ?? null;
+        if ($recap === null || !isset($range['from_id'], $range['to_id'])) {
+            return $which === 1
+                ? 'There is no fold to unfold yet.'
+                : "There is no fold #{$which} — there are fewer folds than that.";
+        }
+
+        $messages = $this->messageModel->newQuery()
+            ->forPreset($context->preset->getId())
+            ->whereBetween('id', [(int) $range['from_id'], (int) $range['to_id']])
+            ->where('role', '!=', 'system')
+            ->orderBy('id')
+            ->get(['id', 'role', 'content', 'created_at']);
+
+        if ($messages->isEmpty()) {
+            return "Fold #{$which} has no messages left to show.";
+        }
+
+        // Paginate by characters over whole messages.
+        $pages   = [];
+        $current = '';
+        foreach ($messages as $m) {
+            $text = trim((string) $m->content);
+            if (mb_strlen($text) > self::UNFOLD_MESSAGE_CHARS) {
+                $text = mb_substr($text, 0, self::UNFOLD_MESSAGE_CHARS) . ' …[clipped]';
+            }
+            $line = '[' . ($m->created_at?->format('Y-m-d H:i') ?? '?') . "] {$m->role}: {$text}";
+
+            if ($current !== '' && mb_strlen($current) + mb_strlen($line) > self::UNFOLD_PAGE_CHARS) {
+                $pages[] = $current;
+                $current = '';
+            }
+            $current .= ($current === '' ? '' : "\n\n") . $line;
+        }
+        $pages[] = $current;
+
+        $total = count($pages);
+        if ($page > $total) {
+            return "Fold #{$which} has {$total} page(s).";
+        }
+
+        $header = "Fold #{$which} — {$messages->count()} messages folded "
+            . ($recap->created_at?->format('Y-m-d H:i') ?? '') . ", page {$page}/{$total}:";
+        $footer = $page < $total ? "\n\nNext page: unfold \"{$which} | " . ($page + 1) . '"' : '';
+
+        return $header . "\n\n" . $pages[$page - 1] . $footer;
     }
 
     // ── Config ────────────────────────────────────────────────────────────────
@@ -184,7 +280,7 @@ class CompactPlugin implements CommandPluginInterface
 
     public function getSelfClosingTags(): array
     {
-        // [compact][/compact] with no body is the common case.
-        return ['execute'];
+        // [compact][/compact] and [compact unfold][/compact] with no body are the common cases.
+        return ['execute', 'unfold'];
     }
 }

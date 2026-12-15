@@ -34,6 +34,27 @@ class StreamedMemorySearchTest extends TestCase
     {
         parent::setUp();
 
+        // Pin this test to its own in-memory sqlite connection, whatever the
+        // environment says. Inside the app container DB_CONNECTION=mysql
+        // overrides phpunit.xml, and the schema below must never be created
+        // in a real database.
+        if (!extension_loaded('pdo_sqlite')) {
+            $this->markTestSkipped('pdo_sqlite is not available.');
+        }
+        config([
+            'database.connections.memory_search_test' => [
+                'driver'   => 'sqlite',
+                'database' => ':memory:',
+                'prefix'   => '',
+            ],
+            'database.default' => 'memory_search_test',
+        ]);
+        DB::purge('memory_search_test');
+        DB::setDefaultConnection('memory_search_test');
+        if (DB::connection()->getDriverName() !== 'sqlite') {
+            $this->fail('Refusing to run: default connection is not sqlite.');
+        }
+
         // The project migrations are MySQL-specific; build just the tables
         // these services touch on the in-memory sqlite test connection.
         Schema::create('ai_presets', function (Blueprint $t) {

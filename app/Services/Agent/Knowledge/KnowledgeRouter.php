@@ -43,6 +43,17 @@ use Psr\Log\LoggerInterface;
  */
 class KnowledgeRouter
 {
+    /**
+     * forget-by-content deletes on its own only when the match is
+     * near-verbatim AND clearly ahead of the runner-up. Anything weaker is
+     * answered with candidates + ids and nothing is deleted: deletion is
+     * irreversible, a wrong guess costs a real memory.
+     */
+    private const FORGET_AUTO_THRESHOLD = 0.92;
+    private const FORGET_AUTO_MARGIN    = 0.05;
+    private const FORGET_CANDIDATES     = 5;
+    private const FORGET_MIN_SIMILARITY = 0.3;
+
     public function __construct(
         protected JournalServiceInterface       $journalService,
         protected PersonMemoryServiceInterface  $personMemoryService,
@@ -205,20 +216,83 @@ class KnowledgeRouter
         }
 
         $search = $service->searchVectorMemories($preset, $content, [
-            'search_limit'         => 1,
-            'similarity_threshold' => 0.3,
+            'search_limit'         => self::FORGET_CANDIDATES,
+            'similarity_threshold' => self::FORGET_MIN_SIMILARITY,
         ]);
 
         if (empty($search['success']) || empty($search['results'])) {
-            return $this->err("No note found matching \"{$content}\".");
+            return $this->err("No note found matching \"{$content}\". Nothing was deleted.");
         }
 
-        $memory = $search['results'][0]['memory'] ?? ($search['results'][0]['document'] ?? null);
-        if ($memory === null) {
-            return $this->err('Match found but could not resolve its id.');
+        $candidates = $this->forgetCandidates($search['results']);
+
+        if (empty($candidates)) {
+            return $this->err("No note directly matches \"{$content}\". Nothing was deleted.");
         }
 
-        return $this->normalize($service->deleteVectorMemory($preset, $memory->id));
+        $top      = $candidates[0];
+        $runnerUp = $candidates[1]['similarity'] ?? 0.0;
+
+        if ($top['similarity'] >= self::FORGET_AUTO_THRESHOLD
+            && ($top['similarity'] - $runnerUp) >= self::FORGET_AUTO_MARGIN
+        ) {
+            return $this->normalize($service->deleteVectorMemory($preset, $top['memory']->id));
+        }
+
+        $lines = array_map(
+            fn (array $c) => sprintf(
+                '• [#%d] (%d%%) %s',
+                $c['memory']->id,
+                (int) round($c['similarity'] * 100),
+                $this->clip($c['memory']->getTextContent())
+            ),
+            $candidates
+        );
+
+        return [
+            'success' => true,
+            'message' => "Nothing was deleted — no single note matches \"{$content}\" closely enough.\n"
+                . "Candidates:\n" . implode("\n", $lines) . "\n"
+                . 'To forget one, call forget again with its id: {"op":"forget","nature":"note","args":{"id":N}}',
+        ];
+    }
+
+    /**
+     * Keep only results whose similarity was measured against the query itself.
+     *
+     * Search results also carry associative neighbours (graph hops, TF-IDF
+     * chain steps, cross-domain bridges) and time-window listings: their score
+     * relates to another memory or to nothing at all, so they must never be
+     * picked for deletion.
+     *
+     * @param  array<int, array<string, mixed>> $results
+     * @return array<int, array{memory: \App\Models\VectorMemory, similarity: float}>
+     */
+    private function forgetCandidates(array $results): array
+    {
+        $indirect   = ['temporal', 'embedding_graph_hop', 'cross_domain_bridge'];
+        $candidates = [];
+        $seenIds    = [];
+
+        foreach ($results as $r) {
+            if (in_array($r['source'] ?? null, $indirect, true)) {
+                continue;
+            }
+            if ((int) ($r['chain_step'] ?? 0) > 0) {
+                continue;
+            }
+            $similarity = $r['similarity'] ?? null;
+            $memory     = $r['memory'] ?? ($r['document'] ?? null);
+            if ($similarity === null || $memory === null || isset($seenIds[$memory->id])) {
+                continue;
+            }
+            $seenIds[$memory->id] = true;
+            $candidates[] = ['memory' => $memory, 'similarity' => (float) $similarity];
+        }
+
+        usort($candidates, fn ($a, $b) => $b['similarity'] <=> $a['similarity']);
+
+        return $candidates;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -591,7 +665,8 @@ class KnowledgeRouter
                 continue;
             }
             $seen[$key] = true;
-            $lines[] = '• ' . $this->clip($memory->getTextContent());
+            // The id lets the agent forget exactly this note later.
+            $lines[] = '• [#' . $memory->id . '] ' . $this->clip($memory->getTextContent());
         }
         return $lines;
     }

@@ -157,6 +157,10 @@ class KnowledgePlugin implements CommandPluginInterface
             '  the ★-marked first hit is the strongest match; the top hits are the relevant ones.',
             '',
             'FORGET — supported for notes only right now; other kinds are not yet removable here.',
+            '  best: by id — recalled notes show it as [#123]',
+            '  {"op":"forget","nature":"note","args":{"id":123}}',
+            '  by content: deletes only a near-verbatim match; otherwise you get candidates',
+            '  with ids and nothing is deleted — then forget the right one by id.',
             '  {"op":"forget","nature":"note","args":{"content":"the outdated fact to drop"}}',
             '',
             'The kinds: episode (what happened), person (about someone), relation (an',
@@ -244,7 +248,8 @@ class KnowledgePlugin implements CommandPluginInterface
                             . 'recall: {query} (may carry "time:/domain:/pulse:" filters); put optional '
                             . 'nature at the TOP level (sibling of op) to narrow sources; document hits carry '
                 . 'a reference like doc:42#3 to cite when remembering what came from that file. '
-                            . 'forget: {content} or {id}.',
+                            . 'forget: {id} (preferred, shown as [#id] in recall) or {content} '
+                            . '(near-verbatim only; otherwise returns candidates, deletes nothing).',
                     ],
                 ],
                 'required'   => ['op'],

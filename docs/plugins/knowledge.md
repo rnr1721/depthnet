@@ -94,7 +94,13 @@ Use `relate` when you're connecting two entities. Use `remember` with `nature: r
 [knowledge]{"op":"forget","nature":"note","args":{"content":"the outdated fact to drop"}}[/knowledge]
 ```
 
-Forgetting currently works for **notes only** (semantic memory) — by `content` (deletes the best match) or by `id`. Removing a person, relation, skill, or episode isn't supported through knowledge yet; use that subsystem's own tool for now. Ask to forget another kind and the tool tells you so plainly, rather than failing silently.
+Forgetting currently works for **notes only** (semantic memory). The reliable way is by `id` — recalled notes show it as `[#123]`:
+
+```
+[knowledge]{"op":"forget","nature":"note","args":{"id":123}}[/knowledge]
+```
+
+By `content`, a note is deleted only when the match is near-verbatim (similarity ≥ 0.92) and clearly ahead of the next candidate. Otherwise nothing is deleted: the tool answers with up to five candidates and their ids, and the agent forgets the right one by id. Associative neighbours and time-window listings are never deletion candidates — their score doesn't measure the match to what was asked. Deletion is irreversible, so a wrong guess is treated as worse than an extra step. Removing a person, relation, skill, or episode isn't supported through knowledge yet; use that subsystem's own tool for now. Ask to forget another kind and the tool tells you so plainly, rather than failing silently.
 
 ## Input modes
 

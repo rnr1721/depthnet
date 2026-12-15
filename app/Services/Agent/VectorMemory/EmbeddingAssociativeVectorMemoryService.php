@@ -5,7 +5,6 @@ namespace App\Services\Agent\VectorMemory;
 use App\Models\AiPreset;
 use App\Models\VectorMemory;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\Cache;
 
 /**
  * Embedding-based associative vector memory service.
@@ -16,36 +15,43 @@ use Illuminate\Support\Facades\Cache;
  *
  * Algorithm:
  *  1. Resolve domain/time/pulse filters (config wins; otherwise parse inline prefixes)
- *  2. Load memories restricted to those filters
- *  3. Embed the cleaned query via EmbeddingService
- *  4. Find top-K candidates by cosine similarity (initial retrieval)
- *  5. Build a local similarity graph over the loaded embeddings
- *  6. Walk the graph from top candidates: each hop expands to the
- *     semantically nearest unvisited neighbours
- *  7. Score every visited node: cosine_sim * access_weight * time_decay
- *  8. Return top-K by composite score, update access stats
+ *  2. Embed the cleaned query via EmbeddingService
+ *  3. Stream the stored embeddings in the filter window (constant memory,
+ *     see ScansEmbeddingsTopK) and keep the CANDIDATE_POOL_SIZE records
+ *     closest to the query
+ *  4. Seeds = top candidates above the similarity threshold; each seed's own
+ *     nearest neighbours are streamed over the WHOLE window too, so the first
+ *     associative hop can reach memories far from the query
+ *  5. Walk from the seeds over a lazily computed similarity graph (edges only
+ *     for expanded nodes), expanding the WALK_BEAM_WIDTH strongest nodes per hop
+ *  6. Score every visited node: cosine_sim * access_weight * time_decay
+ *  7. Return top-K by composite score, update access stats
+ *
+ * Candidates are chosen by relevance, never by popularity: with a cap applied
+ * by importance * access_count, rarely recalled memories became invisible.
  *
  * Falls back to EmbeddingVectorMemoryService (no graph) when the preset
  * has no embedding capability configured, and further to TF-IDF when
  * embeddings are fully unavailable.
  *
  * Filter scoping:
- *   Filtering by domain/time/pulse happens BEFORE graph construction.
- *   For a 200-record subset the graph is O(200²)=40k pair comparisons
- *   instead of O(1000²)=1M — filters become both a semantic narrowing
- *   and a performance win. The chain stays scoped to whatever the caller
- *   asked for.
+ *   Filtering by domain/time/pulse happens in the scan, before the walk —
+ *   the chain stays scoped to whatever the caller asked for.
  */
 class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryService
 {
     // ── Graph parameters ──────────────────────────────────────────────────────
 
     /**
-     * Maximum number of embedding records fed into the local graph.
-     * Keeps O(N²) graph construction bounded in memory and time.
-     * Records are selected by composite importance * access_count score.
+     * How many records closest to the query enter the local graph.
+     *
+     * Candidates are chosen by RELEVANCE (streamed top-K by query cosine),
+     * plus the global neighbourhoods of the seeds — never by popularity.
+     * Selecting by importance * access_count (the previous approach) made
+     * rarely-recalled memories invisible to search once a preset grew past
+     * the cap. The graph stays O(K²) with K ≈ pool + seeds * neighbours.
      */
-    protected const MAX_GRAPH_NODES = 1000;
+    protected const CANDIDATE_POOL_SIZE = 150;
 
     /**
      * Minimum cosine similarity to create an edge in the local graph.
@@ -59,18 +65,11 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
      */
     protected const MAX_NEIGHBOURS_PER_NODE = 20;
 
-    // ── Cache parameters ─────────────────────────────────────────────────────
-
     /**
-     * How long a built graph stays valid in cache.
-     * Set to 0 during development/debugging.
+     * How many of the strongest frontier nodes are expanded on each hop.
+     * Bounds the walk to ~(seeds + hops * beam) * K cosine products.
      */
-    protected const GRAPH_CACHE_TTL_MINUTES = 30;
-
-    /**
-     * Prefix for all graph cache keys — makes it easy to monitor/flush.
-     */
-    protected const GRAPH_CACHE_PREFIX = 'vm_graph';
+    protected const WALK_BEAM_WIDTH = 12;
 
     // ── Composite scoring (mirrors VectorMemoryAssociativeService) ────────────
 
@@ -82,103 +81,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
     // ─────────────────────────────────────────────────────────────────────────
 
     /**
-     * {@inheritDoc}
-     *
-     * Overridden to invalidate graph cache after storing a new memory.
-     */
-    public function storeVectorMemory(AiPreset $preset, string $content, array $config = []): array
-    {
-        $result = parent::storeVectorMemory($preset, $content, $config);
-
-        if ($result['success'] ?? false) {
-            $this->invalidateGraphCache($preset);
-        }
-
-        return $result;
-    }
-
-    /**
-     * {@inheritDoc}
-     *
-     * Overridden to invalidate graph cache after deleting a memory.
-     */
-    public function deleteVectorMemory(AiPreset $preset, int $memoryId): array
-    {
-        $result = parent::deleteVectorMemory($preset, $memoryId);
-
-        if ($result['success'] ?? false) {
-            $this->invalidateGraphCache($preset);
-        }
-
-        return $result;
-    }
-
-    /**
-     * {@inheritDoc}
-     *
-     * Wipes all memories AND the cached graph — graph nodes would otherwise
-     * dangle as references to deleted records.
-     */
-    public function clearVectorMemories(AiPreset $preset): array
-    {
-        $result = parent::clearVectorMemories($preset);
-
-        if ($result['success'] ?? false) {
-            $this->invalidateGraphCache($preset);
-        }
-
-        return $result;
-    }
-
-    /**
-     * {@inheritDoc}
-     *
-     * Bulk deletes records — graph must be invalidated for the same reason
-     * as deleteVectorMemory: cached graph would reference vanished IDs.
-     */
-    public function purgeDomain(AiPreset $preset, string $domain): int
-    {
-        $deleted = parent::purgeDomain($preset, $domain);
-
-        if ($deleted > 0) {
-            $this->invalidateGraphCache($preset);
-        }
-
-        return $deleted;
-    }
-
-    /**
-     * {@inheritDoc}
-     *
-     * Intentionally does NOT invalidate the graph: dropDomain only renames
-     * the `domain` field on existing records. Record IDs, embeddings, and
-     * similarity edges remain valid. Only the domain-filter cache key
-     * would shift, which is fine — that's a different cache entry.
-     */
-    public function dropDomain(AiPreset $preset, string $domain, array $config = []): int
-    {
-        return parent::dropDomain($preset, $domain, $config);
-    }
-
-    /**
-     * {@inheritDoc}
-     *
-     * Backfilling embeddings turns records from "graph-ineligible" into
-     * "graph-eligible" — the node set changes, the graph must rebuild.
-     */
-    public function backfillEmbeddings(AiPreset $preset, int $batchSize = 50): array
-    {
-        $result = parent::backfillEmbeddings($preset, $batchSize);
-
-        if (($result['processed'] ?? 0) > 0) {
-            $this->invalidateGraphCache($preset);
-        }
-
-        return $result;
-    }
-
-    /**
-     * Semantic associative search — now with graph caching.
+     * Semantic associative search over a relevance-selected candidate set.
      *
      * {@inheritDoc}
      */
@@ -211,25 +114,30 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                 pulseFrom: $pulseFrom,
                 pulseTo:   $pulseTo,
             );
-            $memories = $this->getVectorMemories($preset, $memQuery);
-
-            if ($memories->isEmpty()) {
-                return [
-                    'success'   => true,
-                    'message'   => $this->describeEmptyResult($domains, $from, $to, $pulseFrom, $pulseTo),
-                    'results'   => [],
-                    'domains'   => $domains,
-                    'from'      => $from,
-                    'to'        => $to,
-                    'pulseFrom' => $pulseFrom,
-                    'pulseTo'   => $pulseTo,
-                    'temporal'  => empty($cleanQuery),
-                ];
-            }
-
             // Temporal mode — no graph needed
             if (empty($cleanQuery)) {
-                $limit  = $config['search_limit'] ?? 5;
+                $limit = $config['search_limit'] ?? 5;
+                // Without a pulse range the window is cut in SQL; pulse is
+                // applied in PHP, so then the whole window has to be read.
+                $memories = $this->getVectorMemories(
+                    $preset,
+                    $memQuery->hasPulseFilter() ? $memQuery : $memQuery->withLimit($limit)
+                );
+
+                if ($memories->isEmpty()) {
+                    return [
+                        'success'   => true,
+                        'message'   => $this->describeEmptyResult($domains, $from, $to, $pulseFrom, $pulseTo),
+                        'results'   => [],
+                        'domains'   => $domains,
+                        'from'      => $from,
+                        'to'        => $to,
+                        'pulseFrom' => $pulseFrom,
+                        'pulseTo'   => $pulseTo,
+                        'temporal'  => true,
+                    ];
+                }
+
                 $sliced = $memories->take($limit);
 
                 $results = $sliced->map(fn (VectorMemory $m) => [
@@ -279,19 +187,89 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                 return $this->fallbackSearch($preset, $cleanQuery, $fallbackConfig);
             }
 
-            $withEmbedding    = $memories->filter(fn ($m) => !empty($m->embedding))->values();
-            $withoutEmbedding = $memories->filter(fn ($m) => empty($m->embedding))->values();
+            // ── Step 1b: stream the window, keep the query neighbourhood ─────
+            // Constant memory: only id + embedding (+ created_at for pulse) are
+            // read, chunk by chunk; the best CANDIDATE_POOL_SIZE survive.
+            $rowFilter = $this->pulseRowFilter($memQuery);
 
-            if ($withEmbedding->isEmpty()) {
+            $scan = $this->scanEmbeddingTopK(
+                query:         $this->memoryBaseQuery($preset, $memQuery),
+                vectors:       ['q' => $queryEmbedding],
+                keep:          self::CANDIDATE_POOL_SIZE,
+                minSimilarity: -1.0,
+                columns:       ['created_at'],
+                accept:        $rowFilter,
+            );
+            $poolScores       = $scan['top']['q'] ?? [];
+            $withoutEmbedding = $this->loadWithoutEmbedding($preset, $memQuery);
+            $totalSearched    = $scan['scanned'] + $withoutEmbedding->count();
+
+            if ($totalSearched === 0) {
+                return [
+                    'success'   => true,
+                    'message'   => $this->describeEmptyResult($domains, $from, $to, $pulseFrom, $pulseTo),
+                    'results'   => [],
+                    'domains'   => $domains,
+                    'from'      => $from,
+                    'to'        => $to,
+                    'pulseFrom' => $pulseFrom,
+                    'pulseTo'   => $pulseTo,
+                    'temporal'  => false,
+                ];
+            }
+
+            if (empty($poolScores)) {
                 return $this->fallbackSearch($preset, $cleanQuery, $fallbackConfig);
             }
 
-            // Trim to MAX_GRAPH_NODES
-            if ($withEmbedding->count() > self::MAX_GRAPH_NODES) {
-                $withEmbedding = $withEmbedding
-                    ->sortByDesc(fn ($m) => ($m->importance ?? 1.0) * (1 + ($m->access_count ?? 0)))
-                    ->take(self::MAX_GRAPH_NODES)
-                    ->values();
+            // ── Step 1c: global neighbourhoods of the would-be seeds ─────────
+            // The first associative hop must be able to reach memories that
+            // are NOT close to the query itself — that is the point of the
+            // walk. So each seed gets its own streamed top-K over the whole
+            // window, not just over the query pool.
+            $seedIds = array_slice(
+                array_keys(array_filter($poolScores, fn (float $s) => $s >= $threshold)),
+                0,
+                $searchLimit
+            );
+
+            $neighbourIds = [];
+            if (!empty($seedIds)) {
+                $seedVectors = [];
+                foreach ($this->vectorMemoryModel->newQuery()->whereIn('id', $seedIds)->get(['id', 'embedding']) as $seed) {
+                    if (!empty($seed->embedding)) {
+                        $seedVectors[$seed->id] = $seed->embedding;
+                    }
+                }
+
+                $hopScan = $this->scanEmbeddingTopK(
+                    query:         $this->memoryBaseQuery($preset, $memQuery),
+                    vectors:       $seedVectors,
+                    keep:          self::MAX_NEIGHBOURS_PER_NODE + 1, // +1: the seed finds itself
+                    minSimilarity: self::GRAPH_EDGE_THRESHOLD,
+                    columns:       ['created_at'],
+                    accept:        $rowFilter,
+                );
+                foreach ($hopScan['top'] as $scores) {
+                    foreach (array_keys($scores) as $id) {
+                        $neighbourIds[$id] = true;
+                    }
+                }
+            }
+
+            $candidateIds  = array_values(array_unique(array_merge(
+                array_keys($poolScores),
+                array_keys($neighbourIds)
+            )));
+            $withEmbedding = $this->vectorMemoryModel->newQuery()
+                ->whereIn('id', $candidateIds)
+                ->orderBy('id')
+                ->get()
+                ->filter(fn ($m) => !empty($m->embedding))
+                ->values();
+
+            if ($withEmbedding->isEmpty()) {
+                return $this->fallbackSearch($preset, $cleanQuery, $fallbackConfig);
             }
 
             // ── Step 2: initial cosine retrieval ─────────────────────────────
@@ -314,18 +292,29 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
 
             $seedIndices = array_slice($seedIndices, 0, $searchLimit);
 
-            // ── Step 3: build (or retrieve from cache) local graph ───────────
-            // Cache key includes pulse filter so different circadian windows
-            // get different graphs (they have different node sets).
-            $adj = $this->getOrBuildGraph(
-                $withEmbedding,
-                $preset,
-                $domains,
-                $from,
-                $to,
-                $pulseFrom,
-                $pulseTo
-            );
+            // ── Step 3: lazy adjacency over the candidate set ────────────────
+            // Edges are computed only for nodes the walk actually expands, and
+            // memoized for this search. Building the full O(K²) graph up front
+            // costs seconds in PHP once the candidate set is query-specific.
+            $vectors = $withEmbedding->map(fn ($m) => $m->embedding)->all();
+            $adj     = [];
+            $neighboursOf = function (int $nodeIdx) use (&$adj, $vectors): array {
+                if (isset($adj[$nodeIdx])) {
+                    return $adj[$nodeIdx];
+                }
+                $neighbours = [];
+                foreach ($vectors as $j => $vec) {
+                    if ($j === $nodeIdx) {
+                        continue;
+                    }
+                    $sim = $this->embeddingService->cosineSimilarity($vectors[$nodeIdx], $vec);
+                    if ($sim >= self::GRAPH_EDGE_THRESHOLD) {
+                        $neighbours[] = ['index' => $j, 'weight' => $sim];
+                    }
+                }
+                usort($neighbours, fn ($a, $b) => $b['weight'] <=> $a['weight']);
+                return $adj[$nodeIdx] = array_slice($neighbours, 0, self::MAX_NEIGHBOURS_PER_NODE);
+            };
 
             // ── Step 4: graph walk ───────────────────────────────────────────
             $visited  = [];
@@ -345,9 +334,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                 $nextFrontier = [];
 
                 foreach ($frontier as $nodeIdx) {
-                    $neighbours = $adj[$nodeIdx] ?? [];
-
-                    foreach ($neighbours as $edge) {
+                    foreach ($neighboursOf($nodeIdx) as $edge) {
                         $nIdx   = $edge['index'];
                         $weight = $edge['weight'];
 
@@ -373,7 +360,11 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                     break;
                 }
 
-                $frontier = $nextFrontier;
+                // Beam: only the strongest nodes are expanded further. Scores
+                // decay multiplicatively per hop, so weak frontier nodes could
+                // not reach the top results anyway — they only cost time.
+                usort($nextFrontier, fn ($a, $b) => $visited[$b] <=> $visited[$a]);
+                $frontier = array_slice($nextFrontier, 0, self::WALK_BEAM_WIDTH);
             }
 
             // ── Step 5: rank and assemble results ────────────────────────────
@@ -421,40 +412,58 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                     }
 
                     if (!empty($anchors)) {
-                        // Load records from OTHER domains with embeddings
-                        $otherMemories = $this->vectorMemoryModel
-                            ->where('preset_id', $preset->id)
-                            ->whereNotIn('domain', $domains)
-                            ->whereNotNull('embedding')
-                            ->limit(2000) // safety cap
-                            ->get();
+                        // Stream records from OTHER domains; keep the closest
+                        // few per anchor instead of loading them all.
+                        $anchorVectors = [];
+                        foreach ($anchors as $i => $anchor) {
+                            $anchorVectors[$i] = $withEmbedding[$anchor['we_idx']]->embedding;
+                        }
+
+                        $bridgeScan = $this->scanEmbeddingTopK(
+                            query:         $this->vectorMemoryModel->newQuery()
+                                ->where('preset_id', $preset->id)
+                                ->whereNotIn('domain', $domains),
+                            vectors:       $anchorVectors,
+                            keep:          4,
+                            minSimilarity: self::GRAPH_EDGE_THRESHOLD,
+                        );
+
+                        $bridgeIds = [];
+                        foreach ($bridgeScan['top'] as $scores) {
+                            foreach (array_keys($scores) as $id) {
+                                $bridgeIds[$id] = true;
+                            }
+                        }
+
+                        $otherMemories = empty($bridgeIds)
+                            ? collect()
+                            : $this->vectorMemoryModel->newQuery()
+                                ->whereIn('id', array_keys($bridgeIds))
+                                ->get()
+                                ->keyBy('id');
 
                         if ($otherMemories->isNotEmpty()) {
                             $seenBridgeIds = array_map(fn ($r) => $r['memory']->id, $results);
 
-                            foreach ($anchors as $anchor) {
-                                $anchorEmb       = $withEmbedding[$anchor['we_idx']]->embedding;
+                            foreach ($anchors as $i => $anchor) {
                                 $anchorComposite = $anchor['composite'];
 
-                                foreach ($otherMemories as $other) {
-                                    if (in_array($other->id, $seenBridgeIds, true)) {
+                                foreach ($bridgeScan['top'][$i] ?? [] as $otherId => $sim) {
+                                    $other = $otherMemories->get($otherId);
+                                    if ($other === null || in_array($other->id, $seenBridgeIds, true)) {
                                         continue;
                                     }
 
-                                    $sim = $this->embeddingService->cosineSimilarity($anchorEmb, $other->embedding);
-
-                                    if ($sim >= self::GRAPH_EDGE_THRESHOLD) {
-                                        $crossDomainResults[] = [
-                                            'document'        => $other,
-                                            'memory'          => $other,
-                                            'similarity'      => $sim,
-                                            // Propagate anchor's composite × bridge strength —
-                                            // strong anchor + strong link = strong bridge score.
-                                            'composite_score' => $anchorComposite * $sim,
-                                            'source'          => 'cross_domain_bridge',
-                                        ];
-                                        $seenBridgeIds[] = $other->id;
-                                    }
+                                    $crossDomainResults[] = [
+                                        'document'        => $other,
+                                        'memory'          => $other,
+                                        'similarity'      => $sim,
+                                        // Propagate anchor's composite × bridge strength —
+                                        // strong anchor + strong link = strong bridge score.
+                                        'composite_score' => $anchorComposite * $sim,
+                                        'source'          => 'cross_domain_bridge',
+                                    ];
+                                    $seenBridgeIds[] = $other->id;
                                 }
                             }
 
@@ -489,10 +498,10 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             );
 
             return array_merge($result, [
-                'total_searched'     => $memories->count(),
+                'total_searched'     => $totalSearched,
                 'embedding_used'     => true,
                 'graph_nodes'        => count($visited),
-                'graph_cached'       => $this->graphWasCached,  // see getOrBuildGraph
+                'graph_candidates'   => $withEmbedding->count(),
                 'cross_domain'       => !empty($crossDomainResults),
                 'cross_domain_count' => count($crossDomainResults),
                 'domains'            => $domains,
@@ -509,179 +518,6 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             ]);
             return $this->fallbackSearch($preset, $query, $config);
         }
-    }
-
-    // ── Graph caching ────────────────────────────────────────────────────────
-
-    /**
-     * Whether the graph was served from cache in the current search call.
-     * Reset before each search; used to populate the result metadata.
-     */
-    private bool $graphWasCached = false;
-
-    /**
-     * Build the local similarity graph or retrieve it from cache.
-     *
-     * Cache key is deterministic: same preset + same set of record IDs +
-     * same domain/time/pulse filters → same graph. Adding/removing a record
-     * or changing filters produces a different key → fresh build.
-     *
-     * @param  \Illuminate\Support\Collection  $memories
-     * @param  AiPreset                        $preset
-     * @param  string[]                        $domains
-     * @param  Carbon|null                     $from
-     * @param  Carbon|null                     $to
-     * @param  int|null                        $pulseFrom
-     * @param  int|null                        $pulseTo
-     * @return array<int, array<int, array{index: int, weight: float}>>
-     */
-    private function getOrBuildGraph(
-        \Illuminate\Support\Collection $memories,
-        AiPreset                        $preset,
-        array                           $domains,
-        ?Carbon                         $from,
-        ?Carbon                         $to,
-        ?int                            $pulseFrom = null,
-        ?int                            $pulseTo = null,
-    ): array {
-        $cacheKey = $this->graphCacheKey($preset, $memories, $domains, $from, $to, $pulseFrom, $pulseTo);
-
-        $cached = Cache::get($cacheKey);
-
-        if ($cached !== null) {
-            $this->graphWasCached = true;
-
-            $this->logger->debug('EmbeddingAssociativeVectorMemoryService: graph cache hit.', [
-                'preset_id'   => $preset->id,
-                'node_count'  => count($cached),
-                'cache_key'   => $cacheKey,
-            ]);
-
-            return $cached;
-        }
-
-        $this->graphWasCached = false;
-
-        $start  = microtime(true);
-        $graph  = $this->buildLocalGraph($memories);
-        $elapsed = round((microtime(true) - $start) * 1000, 1);
-
-        Cache::put($cacheKey, $graph, now()->addMinutes(self::GRAPH_CACHE_TTL_MINUTES));
-
-        $this->logger->debug('EmbeddingAssociativeVectorMemoryService: graph built and cached.', [
-            'preset_id'   => $preset->id,
-            'node_count'  => $memories->count(),
-            'edge_count'  => array_sum(array_map('count', $graph)),
-            'build_ms'    => $elapsed,
-            'cache_key'   => $cacheKey,
-        ]);
-
-        return $graph;
-    }
-
-    /**
-     * Build a deterministic cache key for the graph.
-     *
-     * Format: vm_graph:{presetId}:v{version}:{domainHash}:{timeHash}:{pulseHash}:{idsHash}
-     *
-     * Version is a monotonically increasing integer stored in a separate
-     * cache key. Incrementing it (via invalidateGraphCache) effectively
-     * invalidates all previous graph keys for this preset without needing
-     * cache tags.
-     */
-    private function graphCacheKey(
-        AiPreset                       $preset,
-        \Illuminate\Support\Collection $memories,
-        array                          $domains,
-        ?Carbon                        $from,
-        ?Carbon                        $to,
-        ?int                           $pulseFrom,
-        ?int                           $pulseTo,
-    ): string {
-        $version = Cache::get(self::GRAPH_CACHE_PREFIX . "_version:{$preset->id}", 0);
-
-        // Sort IDs for deterministic hash regardless of collection order
-        $ids     = $memories->pluck('id')->sort()->values()->toArray();
-        $idsHash = md5(implode(',', $ids));
-
-        // Normalise domains: sorted, empty = 'all'
-        sort($domains);
-        $domainHash = empty($domains) ? 'all' : md5(implode('-', $domains));
-
-        // Normalise time window
-        $timeHash = ($from?->toDateString() ?? 'any') . '_' . ($to?->toDateString() ?? 'any');
-        $timeHash = md5($timeHash);
-
-        // Pulse range — small but distinct part of the key
-        $pulseHash = md5(($pulseFrom ?? 'any') . '_' . ($pulseTo ?? 'any'));
-
-        return self::GRAPH_CACHE_PREFIX . ":{$preset->id}:v{$version}:{$domainHash}:{$timeHash}:{$pulseHash}:{$idsHash}";
-    }
-
-    /**
-     * Invalidate all cached graphs for this preset.
-     *
-     * Simply increments the version counter. Old cache entries naturally
-     * expire after GRAPH_CACHE_TTL_MINUTES and are not accessed because
-     * new graph lookups use the new version number.
-     */
-    private function invalidateGraphCache(AiPreset $preset): void
-    {
-        $oldVersion = Cache::get(self::GRAPH_CACHE_PREFIX . "_version:{$preset->id}", 0);
-        $newVersion = $oldVersion + 1;
-
-        // Store version forever — it's just a tiny integer
-        Cache::forever(self::GRAPH_CACHE_PREFIX . "_version:{$preset->id}", $newVersion);
-
-        $this->logger->debug('EmbeddingAssociativeVectorMemoryService: graph cache invalidated.', [
-            'preset_id'   => $preset->id,
-            'old_version' => $oldVersion,
-            'new_version' => $newVersion,
-        ]);
-    }
-
-    // ── Graph construction ────────────────────────────────────────────────────
-
-    /**
-     * Build an in-memory adjacency list from stored embedding vectors.
-     *
-     * Complexity: O(N²) cosine products — at N=1000 this is ~1M multiplications,
-     * which PHP handles in well under 100ms (vectors are already floats[]).
-     *
-     * Only edges above GRAPH_EDGE_THRESHOLD are kept, and each node retains
-     * at most MAX_NEIGHBOURS_PER_NODE edges sorted by weight descending.
-     *
-     * @param  \Illuminate\Support\Collection $memories  Records with non-null embedding
-     * @return array<int, array<int, array{index: int, weight: float}>>
-     */
-    private function buildLocalGraph(\Illuminate\Support\Collection $memories): array
-    {
-        $count = $memories->count();
-        $vecs  = $memories->map(fn ($m) => $m->embedding)->toArray();
-        $adj   = array_fill(0, $count, []);
-
-        for ($i = 0; $i < $count; $i++) {
-            for ($j = $i + 1; $j < $count; $j++) {
-                $sim = $this->embeddingService->cosineSimilarity($vecs[$i], $vecs[$j]);
-
-                if ($sim < self::GRAPH_EDGE_THRESHOLD) {
-                    continue;
-                }
-
-                $adj[$i][] = ['index' => $j, 'weight' => $sim];
-                $adj[$j][] = ['index' => $i, 'weight' => $sim];
-            }
-        }
-
-        // Sort each adjacency list by weight descending and cap size
-        foreach ($adj as &$neighbours) {
-            if (count($neighbours) > self::MAX_NEIGHBOURS_PER_NODE) {
-                usort($neighbours, fn ($a, $b) => $b['weight'] <=> $a['weight']);
-                $neighbours = array_slice($neighbours, 0, self::MAX_NEIGHBOURS_PER_NODE);
-            }
-        }
-
-        return $adj;
     }
 
     // ── Scoring ───────────────────────────────────────────────────────────────

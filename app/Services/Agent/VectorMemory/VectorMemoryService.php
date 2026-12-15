@@ -83,24 +83,8 @@ class VectorMemoryService implements VectorMemoryServiceInterface
      */
     public function getVectorMemories(AiPreset $preset, VectorMemoryQuery $query = new VectorMemoryQuery()): Collection
     {
-        $dbQuery = $this->vectorMemoryModel
-            ->where('preset_id', $preset->id)
+        $dbQuery = $this->memoryBaseQuery($preset, $query)
             ->orderBy('created_at', 'desc');
-
-        if ($query->hasDomainFilter()) {
-            $dbQuery->whereIn('domain', $query->domains);
-        }
-
-        // Time filter is applied on created_at — vector memories are
-        // immutable as far as "when did I store this" goes, so created_at
-        // is the right column. last_accessed_at exists for associative
-        // scoring, not for "what did I think on Monday" queries.
-        if ($query->from !== null) {
-            $dbQuery->where('created_at', '>=', $query->from);
-        }
-        if ($query->to !== null) {
-            $dbQuery->where('created_at', '<=', $query->to);
-        }
 
         if ($query->limit !== null) {
             $dbQuery->limit($query->limit);
@@ -124,6 +108,79 @@ class VectorMemoryService implements VectorMemoryServiceInterface
         }
 
         return $memories;
+    }
+
+    /**
+     * Preset + domain + time filters, without ordering or limit.
+     *
+     * Shared by getVectorMemories() and the streaming top-K scan (which must
+     * not carry an ORDER BY — chunkById orders by id itself). Pulse is not a
+     * column, so it is applied in PHP: see pulseRowFilter().
+     *
+     * @return \Illuminate\Database\Eloquent\Builder<VectorMemory>
+     */
+    protected function memoryBaseQuery(AiPreset $preset, VectorMemoryQuery $query)
+    {
+        $dbQuery = $this->vectorMemoryModel->newQuery()
+            ->where('preset_id', $preset->id);
+
+        if ($query->hasDomainFilter()) {
+            $dbQuery->whereIn('domain', $query->domains);
+        }
+
+        // Time filter is applied on created_at — vector memories are
+        // immutable as far as "when did I store this" goes, so created_at
+        // is the right column. last_accessed_at exists for associative
+        // scoring, not for "what did I think on Monday" queries.
+        if ($query->from !== null) {
+            $dbQuery->where('created_at', '>=', $query->from);
+        }
+        if ($query->to !== null) {
+            $dbQuery->where('created_at', '<=', $query->to);
+        }
+
+        return $dbQuery;
+    }
+
+    /**
+     * Records in the filter window that have no embedding yet, newest first.
+     *
+     * Normally a small set (failed or pending embeddings); searched with TF-IDF
+     * as a supplement to the embedding scan.
+     */
+    protected function loadWithoutEmbedding(AiPreset $preset, VectorMemoryQuery $query): Collection
+    {
+        $memories = $this->memoryBaseQuery($preset, $query)
+            ->whereNull('embedding')
+            ->orderBy('created_at', 'desc')
+            ->get();
+
+        if (!$query->hasPulseFilter()) {
+            return $memories;
+        }
+
+        return $memories->filter(
+            fn (VectorMemory $m) => $this->matchesPulseRange($m->created_at, $query->pulseFrom, $query->pulseTo)
+        )->values();
+    }
+
+    /**
+     * Row-level pulse filter for raw (non-Eloquent) rows carrying created_at,
+     * or null when the query has no pulse range.
+     *
+     * @return (callable(object): bool)|null
+     */
+    protected function pulseRowFilter(VectorMemoryQuery $query): ?callable
+    {
+        if (!$query->hasPulseFilter()) {
+            return null;
+        }
+
+        return fn (object $row): bool => $this->matchesPulseRange(
+            $row->created_at !== null ? Carbon::parse($row->created_at) : null,
+            $query->pulseFrom,
+            $query->pulseTo,
+        );
     }
 
     /**

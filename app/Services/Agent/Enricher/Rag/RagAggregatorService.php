@@ -39,11 +39,15 @@ final class RagAggregatorService implements RagAggregatorServiceInterface
 
         // 2. Group sections by type, collecting queries on the way
         $allQueries     = [];
+        $allNotices     = [];
         $sectionsByType = [];
 
         foreach ($sortedPayloads as $payload) {
             foreach ($payload->getQueries() as $q) {
                 $allQueries[$q] = true;
+            }
+            foreach ($payload->getNotices() as $n) {
+                $allNotices[$n] = true;
             }
 
             foreach ($payload->getSections() as $section) {
@@ -69,6 +73,7 @@ final class RagAggregatorService implements RagAggregatorServiceInterface
         return new AggregatedRagResult(
             queries:  array_keys($allQueries),
             sections: $mergedSections,
+            notices:  array_keys($allNotices),
         );
     }
 

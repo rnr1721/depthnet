@@ -21,7 +21,15 @@ final class RagData implements RagDataInterface
         private readonly array $sections,
         private readonly int   $sourceConfigId,
         private readonly int   $priority = 0,
+        private readonly array $notices = [],
     ) {
+    }
+
+    public function getNotices(): array
+    {
+        // `??`: a payload unserialized from a cache written before notices
+        // existed has the property uninitialized.
+        return $this->notices ?? [];
     }
 
     public function getQueries(): array

@@ -28,4 +28,11 @@ interface AggregatedRagResultInterface
     public function getSections(): array;
 
     public function isEmpty(): bool;
+
+    /**
+     * Notices of all merged payloads, in priority order, without repeats.
+     *
+     * @return string[]
+     */
+    public function getNotices(): array;
 }

@@ -32,37 +32,52 @@ final class RagContentFormatter implements RagContentFormatterInterface
 
     public function formatIndividual(RagDataInterface $data): string
     {
-        if ($data->isEmpty()) {
+        if ($data->isEmpty() && $data->getNotices() === []) {
             return '';
         }
 
         return $this->renderBlock(
             queries:  $data->getQueries(),
             sections: $data->getSections(),
+            notices:  $data->getNotices(),
         );
     }
 
     public function formatAggregated(AggregatedRagResultInterface $result): string
     {
-        if ($result->isEmpty()) {
+        if ($result->isEmpty() && $result->getNotices() === []) {
             return '';
         }
 
         return $this->renderBlock(
             queries:  $result->getQueries(),
             sections: $result->getSections(),
+            notices:  $result->getNotices(),
         );
     }
 
     /**
      * @param string[]              $queries
      * @param RagSectionInterface[] $sections
+     * @param string[]              $notices  what failed or degraded, one line per layer
      */
-    private function renderBlock(array $queries, array $sections): string
+    private function renderBlock(array $queries, array $sections, array $notices = []): string
     {
         $orderedSections = $this->orderSections($sections);
 
         $lines = [$this->renderHeader($queries), ''];
+
+        // Status first: it says how far to trust everything below.
+        if ($notices !== []) {
+            $lines[] = '[RAG STATUS — something did not work this cycle]';
+            foreach ($notices as $notice) {
+                $lines[] = '• ' . $notice;
+            }
+            if (array_filter($sections, fn ($s) => !$s->isEmpty()) === []) {
+                $lines[] = '• Nothing was retrieved — an empty block here means "could not look", not "nothing remembered".';
+            }
+            $lines[] = '';
+        }
 
         foreach ($orderedSections as $section) {
             if ($section->isEmpty()) {

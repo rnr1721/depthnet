@@ -2,6 +2,7 @@
 
 namespace App\Services\Agent\Enricher;
 
+use App\Services\Agent\Providers\Support\ModelCallLimit;
 use App\Contracts\Agent\CommandInstructionBuilderInterface;
 use App\Contracts\Agent\Enricher\EnricherResponseInterface;
 use App\Contracts\Agent\Enricher\PersonContextEnricherInterface;
@@ -913,7 +914,13 @@ class RagContextEnricher implements RagContextEnricherInterface
                 ],
             );
 
-            $response = $engine->generate($dto);
+            // Bounded: a stalled formulator must not stall the cycle. On
+            // timeout the provider returns an error response, which becomes a
+            // RAG STATUS notice and a search by the latest message instead.
+            $response = ModelCallLimit::within(
+                (int) config('ai.rag.formulation_timeout', 30),
+                fn () => $engine->generate($dto)
+            );
 
             if ($response->isError()) {
                 // LLM call failed (rate limit, network, auth, etc.) — surface this

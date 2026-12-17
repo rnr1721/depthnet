@@ -361,11 +361,24 @@ class DeepSeekModel implements AIModelEngineInterface
                 $data['tool_choice'] = 'auto';
             }
 
-            $response = $this->withTransientRetry(
-                $this->http
-                    ->withHeaders($this->getRequestHeaders())
-                    ->timeout((int) config('ai.engines.deepseek.timeout', 120))
-            )->post($this->serverUrl, $this->applyExtraBody($data));
+            $response = $this->post($data);
+
+            // Thinking mode rejects a history where an earlier tool-call turn
+            // has no reasoning_content (a turn saved by a non-thinking preset,
+            // an interrupted cycle, an older record). Don't fail the cycle:
+            // replay those turns as plain text — no tool_calls, no requirement —
+            // and retry once.
+            if ($response->status() === 400 && $this->isMissingReasoningError($response->json())) {
+                $flattened = $this->buildMessages($request, flattenReasonlessToolTurns: true);
+
+                if ($flattened !== $messages) {
+                    $this->logger->warning('DeepSeek: tool-call turns without reasoning_content replayed as plain text', [
+                        'model' => $this->model,
+                    ]);
+                    $data['messages'] = $flattened;
+                    $response         = $this->post($data);
+                }
+            }
 
             if ($response->failed()) {
                 $errorBody    = $response->json();
@@ -663,8 +676,11 @@ class DeepSeekModel implements AIModelEngineInterface
      * @param  AiModelRequestInterface $request
      * @return array                   Messages array ready for the DeepSeek API
      */
-    protected function buildMessages(AiModelRequestInterface $request): array
+    protected function buildMessages(AiModelRequestInterface $request, bool $flattenReasonlessToolTurns = false): array
     {
+        // tool_call ids of turns replayed as plain text: their results must
+        // follow as plain messages too (a 'tool' message needs its tool_calls).
+        $flattenedCallIds = [];
 
         $systemMessage = $this->prepareMessage($request);
         $messages      = [];
@@ -702,6 +718,21 @@ class DeepSeekModel implements AIModelEngineInterface
                         $decoded    = json_decode($toolCallsRaw, true);
                         $toolCalls  = $decoded['tool_calls'] ?? [];
 
+                        if (!empty($toolCalls) && $flattenReasonlessToolTurns && !$reasoningContent) {
+                            foreach ($toolCalls as $call) {
+                                if (!empty($call['id'])) {
+                                    $flattenedCallIds[$call['id']] = true;
+                                }
+                            }
+                            $messages[] = [
+                                'role'    => 'assistant',
+                                'content' => trim((string) $content) !== ''
+                                    ? (string) $content
+                                    : json_encode(['tool_calls' => $toolCalls], JSON_UNESCAPED_UNICODE),
+                            ];
+                            break;
+                        }
+
                         if (!empty($toolCalls)) {
                             // Emit null content — OpenAI spec requires content=null
                             // when tool_calls are present in the assistant turn.
@@ -729,7 +760,18 @@ class DeepSeekModel implements AIModelEngineInterface
                     break;
                 case 'result':
                     $toolResults = $metadata['tool_results'] ?? null;
-                    if ($toolResults && is_array($toolResults)) {
+                    $resultIds   = is_array($toolResults) ? array_column($toolResults, 'tool_call_id') : [];
+                    $flattened   = $resultIds !== [] && array_intersect_key(array_flip($resultIds), $flattenedCallIds) !== [];
+
+                    if ($flattened) {
+                        $fallbackRole = $this->config['agent_results_role'] ?? 'assistant';
+                        $messages[]   = [
+                            'role'    => $fallbackRole === 'tool' ? 'assistant' : $fallbackRole,
+                            'content' => trim((string) $content) !== ''
+                                ? (string) $content
+                                : implode("\n\n", array_map(fn ($tr) => (string) ($tr['content'] ?? ''), $toolResults)),
+                        ];
+                    } elseif ($toolResults && is_array($toolResults)) {
                         foreach ($toolResults as $tr) {
                             if (empty($tr['tool_call_id'])) {
                                 continue;
@@ -757,6 +799,25 @@ class DeepSeekModel implements AIModelEngineInterface
             }
         }
         return $messages;
+    }
+
+    private function post(array $data): \Illuminate\Http\Client\Response
+    {
+        return $this->withTransientRetry(
+            $this->http
+                ->withHeaders($this->getRequestHeaders())
+                ->timeout((int) config('ai.engines.deepseek.timeout', 120))
+        )->post($this->serverUrl, $this->applyExtraBody($data));
+    }
+
+    /**
+     * "The `reasoning_content` in the thinking mode must be passed back to the API."
+     */
+    private function isMissingReasoningError(?array $body): bool
+    {
+        $message = (string) ($body['error']['message'] ?? '');
+
+        return str_contains($message, 'reasoning_content') && str_contains($message, 'passed back');
     }
 
     /**

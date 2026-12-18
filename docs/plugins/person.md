@@ -2,7 +2,7 @@
 
 The Person plugin gives the agent structured memory for people. Instead of storing facts about someone as free-form notes scattered across vector memory or journal, the agent can build a proper per-person record: a set of named facts tied to one identity, with support for multiple aliases (nicknames, alternate spellings, full names).
 
-Facts are searchable both by name and by meaning — the agent can ask "who do I know that works in Kharkiv?" and get back relevant people even if the fact wasn't phrased that way.
+Facts are searchable both by name and by meaning — the agent can ask "who do I know that works in Kharkiv?" and get back relevant people even if the fact wasn't phrased that way. When a search names a person (any alias, as a whole word), that person's facts come first, marked `by name`; facts found by meaning follow with their similarity.
 
 ## How people and aliases work
 

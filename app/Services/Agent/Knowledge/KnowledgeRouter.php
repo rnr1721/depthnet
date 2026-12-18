@@ -8,6 +8,7 @@ use App\Contracts\Agent\Memory\PersonMemoryServiceInterface;
 use App\Contracts\Agent\Ontology\OntologyServiceInterface;
 use App\Contracts\Agent\Skills\SkillServiceInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryFactoryInterface;
+use App\Services\Agent\VectorMemory\NoteForgetter;
 use App\Models\AiPreset;
 use Psr\Log\LoggerInterface;
 
@@ -43,6 +44,9 @@ use Psr\Log\LoggerInterface;
  */
 class KnowledgeRouter
 {
+    /** Ontology nodes recall adds from the records it found (see linkedNodes). */
+    private const RECALL_LINKED_NODES = 3;
+
     public function __construct(
         protected JournalServiceInterface       $journalService,
         protected PersonMemoryServiceInterface  $personMemoryService,
@@ -51,6 +55,7 @@ class KnowledgeRouter
         protected VectorMemoryFactoryInterface  $vectorMemoryFactory,
         protected FileServiceInterface          $fileService,
         protected LoggerInterface               $logger,
+        protected NoteForgetter                 $noteForgetter,
     ) {
     }
 
@@ -204,21 +209,14 @@ class KnowledgeRouter
             return $this->err('forget note needs an "id" or "content" to match.');
         }
 
-        $search = $service->searchVectorMemories($preset, $content, [
-            'search_limit'         => 1,
-            'similarity_threshold' => 0.3,
-        ]);
+        $result = $this->noteForgetter->forgetByContent(
+            $service,
+            $preset,
+            $content,
+            'call forget again with its id: {"op":"forget","nature":"note","args":{"id":N}}'
+        );
 
-        if (empty($search['success']) || empty($search['results'])) {
-            return $this->err("No note found matching \"{$content}\".");
-        }
-
-        $memory = $search['results'][0]['memory'] ?? ($search['results'][0]['document'] ?? null);
-        if ($memory === null) {
-            return $this->err('Match found but could not resolve its id.');
-        }
-
-        return $this->normalize($service->deleteVectorMemory($preset, $memory->id));
+        return ['success' => $result['success'], 'message' => $result['message']];
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -290,9 +288,10 @@ class KnowledgeRouter
 
         // ── episodes (journal) ───────────────────────────────────────────────
         if (isset($want['episodes'])) {
-            $entries = $this->safe(fn () => $this->journalService->searchEntries($preset, $query, $perSource)) ?? [];
-            $first   = true;
-            foreach ($entries as $entry) {
+            $scored = $this->safe(fn () => $this->journalService->searchEntriesScored($preset, $query, $perSource)) ?? [];
+            $first  = true;
+            foreach ($scored as $hit) {
+                $entry = $hit['entry'];
                 $key = 'journal:' . $entry->id;
                 if (isset($seen[$key])) {
                     continue;
@@ -315,7 +314,8 @@ class KnowledgeRouter
                         . ' (' . $this->relativeDate($recordedAt) . ')] ';
                 }
 
-                $line = $when . $this->clip((string) ($entry->summary ?? ''));
+                $line = $when . $this->similarityTag($hit['similarity'] ?? null)
+                    . $this->clip((string) ($entry->summary ?? ''));
 
                 $meta = array_filter([
                     $entry->type ?? null,
@@ -330,12 +330,9 @@ class KnowledgeRouter
                     $line .= ' — ' . $this->clip($details, 140);
                 }
 
-                // searchEntries returns semantic matches ranked first, then a
-                // few recent entries blended into the tail — WITHOUT scores, so
-                // we can't label each line's relevance. What we CAN state
-                // honestly: the first result is the strongest match. Marking it
-                // lets the agent trust the head and treat the tail as possibly
-                // recency-blended, instead of inferring that by observation.
+                // The first result is the strongest match; ★ marks it. Embedding
+                // matches also carry their similarity "(NN%)" so a weak nearest
+                // neighbour isn't mistaken for a real hit.
                 $prefix = $first ? '★ ' : '• ';
                 $first  = false;
 
@@ -346,10 +343,12 @@ class KnowledgeRouter
         // ── people (person facts) ────────────────────────────────────────────
         // PersonMemoryService::searchFacts returns a formatted message; we take
         // it whole rather than re-parsing — it's already lean.
+        $peopleFound = []; // all names of each person in the answer
         if (isset($want['people'])) {
             $people = $this->safe(fn () => $this->personMemoryService->searchFacts($preset, $query, $perSource));
             if (!empty($people['success']) && !empty(trim((string) ($people['message'] ?? '')))) {
                 $blocks['people'][] = trim((string) $people['message']);
+                $peopleFound        = $people['people'] ?? [];
             }
         }
 
@@ -363,10 +362,16 @@ class KnowledgeRouter
 
         // ── relations (ontology) ─────────────────────────────────────────────
         // Ontology has no free-text semantic search — it matches mentioned
-        // nodes. We feed the query text and snapshot any node it names.
+        // nodes. Nodes named in the query are snapshotted; so are a few nodes
+        // named in the records found above (as RAG already does), so asking
+        // "what happened last week" also brings the people and things those
+        // records involve.
         if (isset($want['relations'])) {
-            $nodes = $this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $query)) ?? [];
-            foreach ($nodes as $node) {
+            $queryNodes  = $this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $query)) ?? [];
+            $personNodes = $this->personNodes($preset, $peopleFound);
+            $linked      = $this->linkedNodes($preset, $blocks, array_merge($queryNodes, $personNodes));
+
+            foreach (array_merge($queryNodes, $personNodes, $linked) as $node) {
                 $key = 'ontology:' . $node->id;
                 if (isset($seen[$key])) {
                     continue;
@@ -591,7 +596,14 @@ class KnowledgeRouter
                 continue;
             }
             $seen[$key] = true;
-            $lines[] = '• ' . $this->clip($memory->getTextContent());
+            // The id lets the agent forget exactly this note later; the
+            // similarity lets it see a weak match for what it is — vector
+            // search always returns its nearest neighbours, related or not.
+            $similarity = str_starts_with((string) ($r['source'] ?? ''), 'embedding')
+                ? ($r['similarity'] ?? null)
+                : null;
+            $lines[] = '• [#' . $memory->id . '] ' . $this->similarityTag($similarity)
+                . $this->clip($memory->getTextContent());
         }
         return $lines;
     }
@@ -820,6 +832,90 @@ class KnowledgeRouter
             $this->logger->warning('KnowledgeRouter recall source failed: ' . $e->getMessage());
             return null;
         }
+    }
+
+    /**
+     * The ontology node of each person in the answer, matched by any of the
+     * person's names against node names and aliases — at read time, so there
+     * is no stored link to drift when a node is merged or renamed.
+     *
+     * @param  array<int, string[]> $people  all names of each person found
+     * @return array<int, object>
+     */
+    private function personNodes(AiPreset $preset, array $people): array
+    {
+        $nodes = [];
+        foreach ($people as $names) {
+            $text = implode(' / ', $names);
+            foreach ($this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $text)) ?? [] as $node) {
+                $nodes[$node->id] = $node;
+            }
+        }
+
+        return array_values($nodes);
+    }
+
+    /**
+     * Ontology nodes named in the records recall already found, beyond those
+     * the query names itself.
+     *
+     * Hubs are skipped: a node named in every found record (the agent's own
+     * name, the main interlocutor) says nothing about this recall and would
+     * add the same snapshot to every answer. At most RECALL_LINKED_NODES,
+     * most specific first (named in the fewest records).
+     *
+     * @param  array<string, string[]> $blocks      recall blocks collected so far
+     * @param  array<int, object>      $queryNodes  nodes already included (query, persons)
+     * @return array<int, object>
+     */
+    private function linkedNodes(AiPreset $preset, array $blocks, array $queryNodes): array
+    {
+        $lines = [];
+        foreach (['notes', 'episodes', 'people', 'skills'] as $source) {
+            foreach ($blocks[$source] ?? [] as $line) {
+                $lines[] = $line;
+            }
+        }
+        if ($lines === []) {
+            return [];
+        }
+
+        $exclude = [];
+        foreach ($queryNodes as $node) {
+            $exclude[$node->id] = true;
+        }
+
+        $nodes  = [];
+        $counts = [];
+        foreach ($lines as $line) {
+            foreach ($this->safe(fn () => $this->ontologyService->findMentionedNodes($preset, $line)) ?? [] as $node) {
+                if (isset($exclude[$node->id])) {
+                    continue;
+                }
+                $nodes[$node->id]  = $node;
+                $counts[$node->id] = ($counts[$node->id] ?? 0) + 1;
+            }
+        }
+
+        $total = count($lines);
+        if ($total >= 3) {
+            $counts = array_filter($counts, fn (int $c) => $c < $total);
+        }
+        asort($counts);
+
+        return array_map(
+            fn ($id) => $nodes[$id],
+            array_slice(array_keys($counts), 0, self::RECALL_LINKED_NODES)
+        );
+    }
+
+    /**
+     * "(63%) " for an embedding match, '' when there is no comparable score
+     * (TF-IDF matches, time-window listings, graph bridges).
+     */
+    private function similarityTag(?float $similarity): string
+    {
+        return $similarity === null ? '' : '(' . (int) round($similarity * 100) . '%) ';
     }
 
     private function clip(string $s, int $len = 200): string

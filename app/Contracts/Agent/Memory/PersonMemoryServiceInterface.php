@@ -33,8 +33,11 @@ interface PersonMemoryServiceInterface
     public function findByMention(AiPreset $preset, string $term): array;
 
     /**
-     * Semantic search across all facts for a preset.
-     * Uses embedding cosine similarity, falls back to TF-IDF.
+     * Search facts: persons named in the query (any alias, whole word) come
+     * first, then semantic matches (embedding cosine, TF-IDF fallback).
+     *
+     * @return array{success: bool, message: string, people?: array<int, string[]>}
+     *         people — every person in the answer, as the list of all their names
      */
     public function searchFacts(AiPreset $preset, string $query, int $limit = 5): array;
 

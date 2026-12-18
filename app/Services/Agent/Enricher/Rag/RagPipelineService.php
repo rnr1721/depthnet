@@ -89,7 +89,9 @@ final class RagPipelineService implements RagPipelineServiceInterface
             $ragBlock = $ragEnricher->enrichWithConfig($source, $context, $config, $seenIds, $thinking);
 
             $payload = $ragBlock->getResponseData();
-            if ($payload instanceof RagDataInterface && !$payload->isEmpty()) {
+            // A payload with only notices still goes through: "this layer
+            // failed" must reach the agent even when nothing was retrieved.
+            if ($payload instanceof RagDataInterface && (!$payload->isEmpty() || $payload->getNotices() !== [])) {
                 $payloads[] = $payload;
             }
 
@@ -193,6 +195,7 @@ final class RagPipelineService implements RagPipelineServiceInterface
                     sections:       $sections,
                     sourceConfigId: $payload->getSourceConfigId(),
                     priority:       $payload->getPriority(),
+                    notices:        $payload->getNotices(),
                 )
                 : $payload;
         }

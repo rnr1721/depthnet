@@ -10,6 +10,8 @@ use App\Contracts\Agent\PulseServiceInterface;
 use App\Contracts\Agent\Search\SearchDateParserInterface;
 use App\Models\AiPreset;
 use App\Models\JournalEntry;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
+use App\Services\Agent\Capabilities\Embedding\Traits\ScansEmbeddingsTopK;
 use App\Services\Agent\Plugins\RhythmPlugin;
 use App\Services\Agent\Search\Concerns\ParsesPulseRange;
 use App\Services\Agent\Search\ParsedSearchQuery;
@@ -47,6 +49,7 @@ use Psr\Log\LoggerInterface;
 class JournalService implements JournalServiceInterface
 {
     use ParsesPulseRange;
+    use ScansEmbeddingsTopK;
 
     /**
      * Valid event types.
@@ -57,6 +60,25 @@ class JournalService implements JournalServiceInterface
      * Valid outcomes.
      */
     public const OUTCOMES = ['success', 'failure', 'pending'];
+
+    /**
+     * Columns read when the embedding is not needed. The embedding JSON is
+     * by far the heaviest part of a row — leaving it out keeps listings and
+     * the TF-IDF fallback light.
+     */
+    private const LIST_COLUMNS = [
+        'id', 'preset_id', 'recorded_at', 'type', 'summary', 'details',
+        'outcome', 'tfidf_vector', 'created_at', 'updated_at',
+    ];
+
+    /**
+     * TF-IDF fallback (no embedding capability, or embedding search found
+     * nothing) looks at this many most recent entries at most.
+     */
+    private const TFIDF_FALLBACK_WINDOW = 2000;
+
+    /** Lowest recency weight an old entry keeps (see timeDecay). */
+    private const TIME_WEIGHT_FLOOR = 0.7;
 
     public function __construct(
         protected TfIdfServiceInterface          $tfIdfService,
@@ -190,19 +212,18 @@ class JournalService implements JournalServiceInterface
                 $dbQuery->between($parsed->from, $parsed->to);
             }
 
-            $entries = $dbQuery->orderBy('recorded_at', 'desc')->get();
-
-            // Apply pulse filter in-memory (pulse derives from recorded_at).
-            $entries = $this->applyPulseFilter($entries, $pulseFrom, $pulseTo);
-
-            if ($entries->isEmpty()) {
+            // Cheap emptiness check — never load the whole journal for it.
+            if (!(clone $dbQuery)->exists()) {
                 $dateStr  = $parsed->hasTimeFilter() ? ' for the specified date' : '';
                 $pulseStr = ($pulseFrom !== null || $pulseTo !== null) ? ' in that pulse range' : '';
                 return ['success' => true, 'message' => "No journal entries found{$dateStr}{$pulseStr}."];
             }
 
             if ($parsed->hasSemanticQuery()) {
-                $matched = $this->semanticSearch($entries, $parsed->query, $limit, $preset);
+                $matched = array_column(
+                    $this->semanticSearch($dbQuery, $pulseFrom, $pulseTo, $parsed->query, $limit, $preset),
+                    'entry'
+                );
 
                 if (empty($matched)) {
                     return ['success' => true, 'message' => "No entries matching \"{$parsed->query}\" found."];
@@ -214,8 +235,14 @@ class JournalService implements JournalServiceInterface
                 return ['success' => true, 'message' => $this->formatEntries($matched, $header, $preset)];
             }
 
+            $entries = $this->chronological($dbQuery, $pulseFrom, $pulseTo, $limit);
+
+            if ($entries->isEmpty()) {
+                return ['success' => true, 'message' => 'No journal entries found in that pulse range.'];
+            }
+
             // Date/pulse-only: return chronological results
-            $limited = $entries->take($limit)->all();
+            $limited = $entries->all();
             $header  = $this->buildListingHeader($parsed, $pulseFrom, $pulseTo);
             return ['success' => true, 'message' => $this->formatEntries($limited, $header, $preset)];
 
@@ -232,6 +259,14 @@ class JournalService implements JournalServiceInterface
      */
     public function searchEntries(AiPreset $preset, string $query, int $limit = 3): array
     {
+        return array_column($this->searchEntriesScored($preset, $query, $limit), 'entry');
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function searchEntriesScored(AiPreset $preset, string $query, int $limit = 3): array
+    {
         try {
             [$pulseFrom, $pulseTo, $queryAfterPulse] = $this->extractPulseRange($query);
 
@@ -243,19 +278,13 @@ class JournalService implements JournalServiceInterface
                 $dbQuery->between($parsed->from, $parsed->to);
             }
 
-            $entries = $dbQuery->orderBy('recorded_at', 'desc')->get();
-
-            $entries = $this->applyPulseFilter($entries, $pulseFrom, $pulseTo);
-
-            if ($entries->isEmpty()) {
-                return [];
-            }
-
             if ($parsed->hasSemanticQuery()) {
-                return $this->semanticSearch($entries, $parsed->query, $limit, $preset);
+                return $this->semanticSearch($dbQuery, $pulseFrom, $pulseTo, $parsed->query, $limit, $preset);
             }
 
-            return $entries->take($limit)->all();
+            return $this->chronological($dbQuery, $pulseFrom, $pulseTo, $limit)
+                ->map(fn (JournalEntry $e) => ['entry' => $e, 'similarity' => null])
+                ->all();
 
         } catch (\Throwable $e) {
             $this->logger->error('JournalService::searchEntries error: ' . $e->getMessage());
@@ -421,81 +450,163 @@ class JournalService implements JournalServiceInterface
     // -------------------------------------------------------------------------
 
     /**
-     * Run semantic similarity search over a pre-filtered entry collection.
+     * Newest entries of the filtered window, pulse applied.
+     *
+     * Without a pulse range the limit goes to SQL. Pulse derives from
+     * recorded_at in PHP, so then entries are read newest-first in chunks
+     * until enough match — never the whole journal at once.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder $dbQuery
+     */
+    private function chronological($dbQuery, ?int $pulseFrom, ?int $pulseTo, int $limit): \Illuminate\Support\Collection
+    {
+        if ($pulseFrom === null && $pulseTo === null) {
+            return (clone $dbQuery)->orderBy('recorded_at', 'desc')->limit($limit)->get(self::LIST_COLUMNS);
+        }
+
+        $found  = collect();
+        $offset = 0;
+        $chunk  = 200;
+
+        do {
+            $batch = (clone $dbQuery)
+                ->orderBy('recorded_at', 'desc')
+                ->orderBy('id', 'desc')
+                ->offset($offset)
+                ->limit($chunk)
+                ->get(self::LIST_COLUMNS);
+
+            $found   = $found->merge($this->applyPulseFilter($batch, $pulseFrom, $pulseTo));
+            $offset += $chunk;
+        } while ($batch->count() === $chunk && $found->count() < $limit);
+
+        return $found->take($limit)->values();
+    }
+
+    /**
+     * Semantic similarity search over the filtered journal window.
      *
      * Strategy:
-     *  1. If preset has embedding capability → cosine similarity over dense vectors
-     *     - Entries with embedding: cosine search
-     *     - Entries without embedding: TF-IDF fallback (supplement)
-     *  2. No embedding capability → pure TF-IDF
+     *  1. If preset has embedding capability → stream stored embeddings
+     *     (constant memory, see ScansEmbeddingsTopK), score cosine × time
+     *     decay, keep the top $limit; TF-IDF supplement for entries that have
+     *     no embedding (a small set)
+     *  2. No embedding capability / nothing found → TF-IDF over the most
+     *     recent TFIDF_FALLBACK_WINDOW entries, read without the embedding
+     *     column (the heavy part of a row)
      *
-     * @param  \Illuminate\Support\Collection  $entries
-     * @return JournalEntry[]
+     * @param  \Illuminate\Database\Eloquent\Builder $dbQuery  Filtered, unordered
+     * @return array<int, array{entry: JournalEntry, similarity: ?float}>
+     *         similarity = raw embedding cosine, null for TF-IDF matches
+     *         (a different scale — not comparable, not shown as a percentage)
      */
     private function semanticSearch(
-        \Illuminate\Support\Collection $entries,
+        $dbQuery,
+        ?int     $pulseFrom,
+        ?int     $pulseTo,
         string   $query,
         int      $limit,
         AiPreset $preset,
     ): array {
+        $hasPulse  = ($pulseFrom !== null || $pulseTo !== null);
+        $rowFilter = $hasPulse
+            ? fn (object $row): bool => $this->momentMatchesPulseRange(
+                Carbon::parse($row->recorded_at),
+                $pulseFrom,
+                $pulseTo,
+                $this->pulseService,
+            )
+            : null;
+
         // ── Try embedding search ──────────────────────────────────────────────
         if ($this->embeddingService->isAvailable($preset)) {
             $queryEmbedding = $this->embeddingService->embed($query, $preset);
 
             if ($queryEmbedding !== null) {
-                $withEmbedding    = $entries->filter(fn ($e) => !empty($e->embedding));
-                $withoutEmbedding = $entries->filter(fn ($e) => empty($e->embedding));
+                $model = $this->embeddingService->modelKey($preset);
+                $raw   = []; // id => raw cosine, for display
+
+                $scan = $this->scanEmbeddingTopK(
+                    query:         EmbeddingCompat::compatible(clone $dbQuery, $model),
+                    vectors:       ['q' => $queryEmbedding],
+                    keep:          $limit,
+                    minSimilarity: $this->embeddingService->threshold($preset, 0.2),
+                    columns:       ['recorded_at'],
+                    accept:        $rowFilter,
+                    rescore:       function (object $row, float $sim) use (&$raw): float {
+                        $raw[(int) $row->id] = $sim;
+                        return $sim * $this->timeDecay(Carbon::parse($row->recorded_at));
+                    },
+                );
+                $topScores = $scan['top']['q'] ?? [];
 
                 $results = [];
-
-                // Cosine similarity for entries that have embeddings
-                foreach ($withEmbedding as $entry) {
-                    $similarity = $this->embeddingService->cosineSimilarity(
-                        $queryEmbedding,
-                        $entry->embedding,
-                    );
-                    if ($similarity >= 0.2) {
-                        $results[] = [
-                            'entry' => $entry,
-                            'score' => $similarity * $this->timeDecay($entry->recorded_at),
-                        ];
-                    }
-                }
-
-                usort($results, fn ($a, $b) => $b['score'] <=> $a['score']);
-                $results = array_slice($results, 0, $limit);
-
-                // TF-IDF supplement for entries without embedding
-                if ($withoutEmbedding->isNotEmpty() && count($results) < $limit) {
-                    $seenIds   = array_map(fn ($r) => $r['entry']->id, $results);
-                    $remaining = $limit - count($results);
-
-                    $tfidf = $this->tfIdfService->findSimilar(
-                        $query,
-                        $withoutEmbedding,
-                        $remaining,
-                        0.05,
-                        false
-                    );
-
-                    foreach ($tfidf as $r) {
-                        if (!in_array($r['document']->id, $seenIds, true)) {
-                            $seenIds[] = $r['document']->id;
+                if (!empty($topScores)) {
+                    $byId = $this->journalModel->newQuery()
+                        ->whereIn('id', array_keys($topScores))
+                        ->get()
+                        ->keyBy('id');
+                    foreach ($topScores as $id => $score) {
+                        if ($byId->has($id)) {
                             $results[] = [
-                                'entry' => $r['document'],
-                                'score' => $r['similarity'] * $this->timeDecay($r['document']->recorded_at),
+                                'entry'      => $byId->get($id),
+                                'score'      => $score,
+                                'similarity' => $raw[$id] ?? null,
                             ];
                         }
                     }
                 }
 
+                // TF-IDF supplement for entries without embedding
+                if (count($results) < $limit) {
+                    $withoutEmbedding = $this->applyPulseFilter(
+                        EmbeddingCompat::incompatible(clone $dbQuery, $model)->get(),
+                        $pulseFrom,
+                        $pulseTo
+                    );
+
+                    if ($withoutEmbedding->isNotEmpty()) {
+                        $seenIds   = array_map(fn ($r) => $r['entry']->id, $results);
+                        $remaining = $limit - count($results);
+
+                        $tfidf = $this->tfIdfService->findSimilar(
+                            $query,
+                            $withoutEmbedding,
+                            $remaining,
+                            0.05,
+                            false
+                        );
+
+                        foreach ($tfidf as $r) {
+                            if (!in_array($r['document']->id, $seenIds, true)) {
+                                $seenIds[] = $r['document']->id;
+                                $results[] = [
+                                    'entry'      => $r['document'],
+                                    'score'      => $r['similarity'] * $this->timeDecay($r['document']->recorded_at),
+                                    'similarity' => null,
+                                ];
+                            }
+                        }
+                    }
+                }
+
                 if (!empty($results)) {
-                    return array_column($results, 'entry');
+                    return array_map(fn ($r) => ['entry' => $r['entry'], 'similarity' => $r['similarity']], $results);
                 }
             }
         }
 
         // ── TF-IDF fallback ───────────────────────────────────────────────────
+        // Bounded window, embedding column left out: TF-IDF needs neither.
+        $entries = $this->applyPulseFilter(
+            (clone $dbQuery)
+                ->orderBy('recorded_at', 'desc')
+                ->limit(self::TFIDF_FALLBACK_WINDOW)
+                ->get(self::LIST_COLUMNS),
+            $pulseFrom,
+            $pulseTo
+        );
+
         $tfidf = $this->tfIdfService->findSimilar($query, $entries, $limit, 0.05, false);
 
         $scored = array_map(fn ($r) => [
@@ -504,7 +615,7 @@ class JournalService implements JournalServiceInterface
         ], $tfidf);
 
         usort($scored, fn ($a, $b) => $b['score'] <=> $a['score']);
-        return array_column($scored, 'entry');
+        return array_map(fn ($r) => ['entry' => $r['entry'], 'similarity' => null], $scored);
     }
 
     // -------------------------------------------------------------------------
@@ -531,6 +642,7 @@ class JournalService implements JournalServiceInterface
             $entry->update([
                 'embedding'     => $vector,
                 'embedding_dim' => count($vector),
+                'embedding_model' => $this->embeddingService->modelKey($preset),
             ]);
 
         } catch (\Throwable $e) {
@@ -542,14 +654,16 @@ class JournalService implements JournalServiceInterface
     }
 
     /**
-     * Exponential time decay based on recorded_at.
-     * Half-life: 30 days. Floor: 0.1 — old entries can still surface if highly relevant.
+     * Recency weight for ranking: 1.0 for now, sliding to TIME_WEIGHT_FLOOR
+     * with a 30-day half-life. A tie-breaker, not a gate — a precise old
+     * entry must still beat a vague recent one; "what happened in spring"
+     * has the date filter for that.
      */
     private function timeDecay(Carbon $recordedAt): float
     {
         $daysSince = max(0, now()->diffInHours($recordedAt, false) * -1) / 24.0;
         $lambda    = log(2) / 30.0;
-        return max(0.1, exp(-$lambda * $daysSince));
+        return self::TIME_WEIGHT_FLOOR + (1.0 - self::TIME_WEIGHT_FLOOR) * exp(-$lambda * $daysSince);
     }
 
     // -------------------------------------------------------------------------

@@ -7,7 +7,9 @@ use App\Contracts\Agent\PulseServiceInterface;
 use App\Contracts\Agent\Search\SearchDateParserInterface;
 use App\Models\AiPreset;
 use App\Models\VectorMemory;
+use App\Services\Agent\Capabilities\Embedding\EmbeddingCompat;
 use App\Services\Agent\Capabilities\Embedding\EmbeddingService;
+use App\Services\Agent\Capabilities\Embedding\Traits\ScansEmbeddingsTopK;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -33,6 +35,8 @@ use Psr\Log\LoggerInterface;
  */
 class EmbeddingVectorMemoryService extends VectorMemoryService
 {
+    use ScansEmbeddingsTopK;
+
     public function __construct(
         LoggerInterface $logger,
         TfIdfServiceInterface $tfIdfService,
@@ -84,12 +88,12 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
      *  1. Peel inline prefixes ("domain:", "time:", "pulse:", or bare keyword)
      *     plus any RAG-config filters into
      *     [$domains, $from, $to, $pulseFrom, $pulseTo, $cleanQuery].
-     *  2. Load the candidate set scoped to those filters.
-     *  3. If $cleanQuery is empty but a filter is set, return chronological
+     *  2. If $cleanQuery is empty but a filter is set, return chronological
      *     listing (temporal mode) — no embedding work needed.
-     *  4. Otherwise: embed $cleanQuery via EmbeddingService; cosine over
-     *     records that have an embedding; TF-IDF supplement for those that
-     *     don't; merge and trim to top-K.
+     *  3. Otherwise: embed $cleanQuery via EmbeddingService; stream the
+     *     stored embeddings in the filter window and keep the top-K by cosine
+     *     (constant memory); TF-IDF supplement for records without an
+     *     embedding; merge and trim to top-K.
      *
      * {@inheritDoc}
      */
@@ -122,25 +126,30 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
                 pulseFrom: $pulseFrom,
                 pulseTo:   $pulseTo,
             );
-            $memories = $this->getVectorMemories($preset, $memQuery);
-
-            if ($memories->isEmpty()) {
-                return [
-                    'success'   => true,
-                    'message'   => $this->describeEmptyResult($domains, $from, $to, $pulseFrom, $pulseTo),
-                    'results'   => [],
-                    'domains'   => $domains,
-                    'from'      => $from,
-                    'to'        => $to,
-                    'pulseFrom' => $pulseFrom,
-                    'pulseTo'   => $pulseTo,
-                    'temporal'  => empty($cleanQuery),
-                ];
-            }
-
             // Temporal mode: chronological listing, no embedding round-trip.
             if (empty($cleanQuery)) {
-                $limit  = $config['search_limit'] ?? 5;
+                $limit = $config['search_limit'] ?? 5;
+                // Without a pulse range the window is cut in SQL; pulse is
+                // applied in PHP, so then the whole window has to be read.
+                $memories = $this->getVectorMemories(
+                    $preset,
+                    $memQuery->hasPulseFilter() ? $memQuery : $memQuery->withLimit($limit)
+                );
+
+                if ($memories->isEmpty()) {
+                    return [
+                        'success'   => true,
+                        'message'   => $this->describeEmptyResult($domains, $from, $to, $pulseFrom, $pulseTo),
+                        'results'   => [],
+                        'domains'   => $domains,
+                        'from'      => $from,
+                        'to'        => $to,
+                        'pulseFrom' => $pulseFrom,
+                        'pulseTo'   => $pulseTo,
+                        'temporal'  => true,
+                    ];
+                }
+
                 $sliced = $memories->take($limit);
 
                 $results = $sliced->map(fn (VectorMemory $m) => [
@@ -166,7 +175,8 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
             }
 
             $searchLimit = $config['search_limit'] ?? 5;
-            $threshold   = $config['similarity_threshold'] ?? 0.2;
+            $threshold   = $this->embeddingService->threshold($preset, $config['similarity_threshold'] ?? 0.2);
+            $model       = $this->embeddingService->modelKey($preset);
 
             // Try embedding search first
             $queryEmbedding = $this->embeddingService->embed($cleanQuery, $preset);
@@ -188,26 +198,50 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
                 return parent::searchVectorMemories($preset, $cleanQuery, $fallbackConfig);
             }
 
-            $withEmbedding    = $memories->filter(fn ($m) => !empty($m->embedding));
-            $withoutEmbedding = $memories->filter(fn ($m) => empty($m->embedding));
+            // Stream embeddings and keep only the best matches — never the
+            // whole memory in PHP (see ScansEmbeddingsTopK).
+            $scan = $this->scanEmbeddingTopK(
+                query:         EmbeddingCompat::compatible($this->memoryBaseQuery($preset, $memQuery), $model),
+                vectors:       ['q' => $queryEmbedding],
+                keep:          $searchLimit,
+                minSimilarity: $threshold,
+                columns:       ['created_at'],
+                accept:        $this->pulseRowFilter($memQuery),
+            );
+            $topScores        = $scan['top']['q'] ?? [];
+            $withoutEmbedding = $this->loadWithoutEmbedding($preset, $memQuery, $model);
+            $totalSearched    = $scan['scanned'] + $withoutEmbedding->count();
 
-            // Cosine similarity over records with embedding
+            if ($totalSearched === 0) {
+                return [
+                    'success'   => true,
+                    'message'   => $this->describeEmptyResult($domains, $from, $to, $pulseFrom, $pulseTo),
+                    'results'   => [],
+                    'domains'   => $domains,
+                    'from'      => $from,
+                    'to'        => $to,
+                    'pulseFrom' => $pulseFrom,
+                    'pulseTo'   => $pulseTo,
+                    'temporal'  => false,
+                ];
+            }
+
+            $models = empty($topScores)
+                ? collect()
+                : $this->vectorMemoryModel->newQuery()->whereIn('id', array_keys($topScores))->get()->keyBy('id');
+
             $results = [];
-
-            foreach ($withEmbedding as $memory) {
-                $similarity = $this->embeddingService->cosineSimilarity(
-                    $queryEmbedding,
-                    $memory->embedding,
-                );
-
-                if ($similarity >= $threshold) {
-                    $results[] = [
-                        'document'   => $memory,
-                        'memory'     => $memory,
-                        'similarity' => $similarity,
-                        'source'     => 'embedding',
-                    ];
+            foreach ($topScores as $id => $similarity) {
+                $memory = $models->get($id);
+                if ($memory === null) {
+                    continue;
                 }
+                $results[] = [
+                    'document'   => $memory,
+                    'memory'     => $memory,
+                    'similarity' => $similarity,
+                    'source'     => 'embedding',
+                ];
             }
 
             usort($results, fn ($a, $b) => $b['similarity'] <=> $a['similarity']);
@@ -243,7 +277,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
                 'success'        => true,
                 'message'        => 'Found ' . count($results) . ' memories via embedding search.',
                 'results'        => $results,
-                'total_searched' => $memories->count(),
+                'total_searched' => $totalSearched,
                 'embedding_used' => true,
                 'domains'        => $domains,
                 'from'           => $from,
@@ -267,18 +301,23 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
      * @param  int       $batchSize  Records to process per call.
      * @return array{processed: int, failed: int, remaining: int}
      */
-    public function backfillEmbeddings(AiPreset $preset, int $batchSize = 50): array
+    public function backfillEmbeddings(AiPreset $preset, int $batchSize = 50, bool $includeUnknown = false): array
     {
         if (!$this->embeddingService->isAvailable($preset)) {
             return ['processed' => 0, 'failed' => 0, 'remaining' => 0,
                     'error' => 'No active embedding capability config for this preset.'];
         }
 
-        $memories = $this->vectorMemoryModel
-            ->where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->limit($batchSize)
-            ->get();
+        // Missing vectors, vectors of another model, and — on request —
+        // legacy vectors whose model was never recorded.
+        $model   = $this->embeddingService->modelKey($preset);
+        $pending = fn () => EmbeddingCompat::needsEmbedding(
+            $this->vectorMemoryModel->newQuery()->where('preset_id', $preset->id),
+            $model,
+            $includeUnknown
+        );
+
+        $memories = $pending()->orderBy('id')->limit($batchSize)->get();
 
         $processed = $failed = 0;
 
@@ -288,10 +327,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
                 : $failed++;
         }
 
-        $remaining = $this->vectorMemoryModel
-            ->where('preset_id', $preset->id)
-            ->whereNull('embedding')
-            ->count();
+        $remaining = $pending()->count();
 
         $this->logger->info('EmbeddingVectorMemoryService: backfill batch done.', [
             'preset_id' => $preset->id,
@@ -324,6 +360,7 @@ class EmbeddingVectorMemoryService extends VectorMemoryService
             $memory->update([
                 'embedding'     => $vector,
                 'embedding_dim' => count($vector),
+                'embedding_model' => $this->embeddingService->modelKey($preset),
             ]);
 
             return true;

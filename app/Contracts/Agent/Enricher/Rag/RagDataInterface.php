@@ -47,4 +47,14 @@ interface RagDataInterface extends EnricherPayloadInterface
      * True when this payload has no non-empty sections at all.
      */
     public function isEmpty(): bool;
+
+    /**
+     * What went wrong or was degraded while assembling this payload — one
+     * short, human line per layer ("query formulation failed (…): Invalid API
+     * key — searched by the latest message instead"). Rendered at the top of
+     * the RAG block so the agent can tell "nothing found" from "couldn't look".
+     *
+     * @return string[]
+     */
+    public function getNotices(): array;
 }

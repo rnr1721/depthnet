@@ -29,6 +29,16 @@ return [
     |
     */
 
+    /*
+    | RAG helper calls. Query formulation runs before every cycle; if its model
+    | stalls, the cycle must not stall with it. Past this many seconds the
+    | formulator is abandoned (no retries) and RAG searches by the latest
+    | message instead, with a [RAG STATUS] line saying so.
+    */
+    'rag' => [
+        'formulation_timeout' => (int) env('RAG_FORMULATION_TIMEOUT', 30),
+    ],
+
     'engines' => [
 
         /*

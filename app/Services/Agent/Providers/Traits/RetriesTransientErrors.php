@@ -3,6 +3,7 @@
 namespace App\Services\Agent\Providers\Traits;
 
 use App\Services\Agent\Errors\TransientErrorClassifier;
+use App\Services\Agent\Providers\Support\ModelCallLimit;
 use App\Services\Agent\Status\TracksAgentStatus;
 use Illuminate\Http\Client\PendingRequest;
 
@@ -29,6 +30,13 @@ trait RetriesTransientErrors
 
     protected function withTransientRetry(PendingRequest $request): PendingRequest
     {
+        // A caller-scoped budget (e.g. RAG query formulation) overrides the
+        // provider's long timeout and skips retries: fail fast, let the caller
+        // fall back, never hang the cycle on a stalled helper model.
+        if (($budget = ModelCallLimit::current()) !== null) {
+            return $request->timeout($budget)->connectTimeout(min(10, $budget));
+        }
+
         $delays = config('ai.global.retry.delays_ms', [2000, 5000, 12000]);
 
         if (!is_array($delays) || $delays === []) {

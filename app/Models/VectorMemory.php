@@ -37,6 +37,7 @@ class VectorMemory extends Model implements TfIdfDocumentInterface
         'tfidf_vector',
         'embedding',
         'embedding_dim',
+        'embedding_model',
         'keywords',
         'importance',
         'access_count',

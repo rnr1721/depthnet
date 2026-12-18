@@ -152,11 +152,16 @@ class KnowledgePlugin implements CommandPluginInterface
             '  {"op":"recall","nature":"document","args":{"query":"invoice payment terms"}}',
             '  each document hit carries a reference like doc:42#3 (file 42, chunk 3) —',
             '  mention it when you remember something learned from that file.',
-            '  Note: episode results lead with the best semantic matches, but a few',
-            '  recent entries may be blended into the tail regardless of the query —',
-            '  the ★-marked first hit is the strongest match; the top hits are the relevant ones.',
+            '  The ★-marked first episode is the strongest match.',
+            '  Notes and episodes found by meaning show their similarity, e.g. (63%). Search',
+            '  always returns the nearest records — a low percentage means "nothing really',
+            '  related", not a fact you remember.',
             '',
             'FORGET — supported for notes only right now; other kinds are not yet removable here.',
+            '  best: by id — recalled notes show it as [#123]',
+            '  {"op":"forget","nature":"note","args":{"id":123}}',
+            '  by content: deletes only a near-verbatim match; otherwise you get candidates',
+            '  with ids and nothing is deleted — then forget the right one by id.',
             '  {"op":"forget","nature":"note","args":{"content":"the outdated fact to drop"}}',
             '',
             'The kinds: episode (what happened), person (about someone), relation (an',
@@ -244,7 +249,8 @@ class KnowledgePlugin implements CommandPluginInterface
                             . 'recall: {query} (may carry "time:/domain:/pulse:" filters); put optional '
                             . 'nature at the TOP level (sibling of op) to narrow sources; document hits carry '
                 . 'a reference like doc:42#3 to cite when remembering what came from that file. '
-                            . 'forget: {content} or {id}.',
+                            . 'forget: {id} (preferred, shown as [#id] in recall) or {content} '
+                            . '(near-verbatim only; otherwise returns candidates, deletes nothing).',
                     ],
                 ],
                 'required'   => ['op'],

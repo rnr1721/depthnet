@@ -1,6 +1,6 @@
 # Skill Plugin
 
-The Skill plugin gives the agent a persistent, structured knowledge base. Knowledge is organised into named **skills**, each containing any number of **items** — individual pieces of information. Items are indexed semantically, so the agent can search across all skills by meaning rather than exact keywords.
+The Skill plugin gives the agent a persistent, structured knowledge base. Knowledge is organised into named **skills**, each containing any number of **items** — individual pieces of information. Items are indexed semantically, so the agent can search across all skills by meaning rather than exact keywords: by embedding when the preset has an embedding capability (items without a vector — imported, from the library, or older — are embedded on the first search that meets them), by TF-IDF otherwise.
 
 Think of it as the agent's personal wiki: stable, reusable knowledge that it builds up over time and can retrieve when relevant.
 
@@ -14,7 +14,7 @@ It also speaks the open **standard skill format** ([agentskills.io](https://agen
 |---|---|---|---|---|
 | **Best for** | Stable, reusable knowledge | Facts and insights | What happened | Active task state |
 | **Structure** | Named skills with numbered items | Flat entries | Chronological entries | Key-value pairs |
-| **Search** | TF-IDF semantic search | TF-IDF or embedding | TF-IDF | By key |
+| **Search** | Embedding (TF-IDF fallback) | TF-IDF or embedding | Embedding (TF-IDF fallback) | By key |
 | **Persists** | ✓ | ✓ | ✓ | ✓ |
 
 ## Lazy tool loading

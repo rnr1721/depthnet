@@ -36,4 +36,17 @@ interface EmbeddingServiceInterface
      * Check whether embedding is available for the given preset.
      */
     public function isAvailable(AiPreset $preset): bool;
+
+    /**
+     * Identity of the vector space the preset embeds into — driver + model,
+     * e.g. "novita:baai/bge-m3" — or null when embedding is unavailable.
+     * Stored next to every vector; vectors with another key are not compared.
+     */
+    public function modelKey(AiPreset $preset): ?string;
+
+    /**
+     * Similarity threshold for embedding matches: the store's own default,
+     * raised to the capability's relevance floor when one is configured.
+     */
+    public function threshold(AiPreset $preset, float $default): float;
 }

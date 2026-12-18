@@ -17,7 +17,15 @@ final class AggregatedRagResult implements AggregatedRagResultInterface
     public function __construct(
         private readonly array $queries,
         private readonly array $sections,
+        private readonly array $notices = [],
     ) {
+    }
+
+    public function getNotices(): array
+    {
+        // `??`: a payload unserialized from a cache written before notices
+        // existed has the property uninitialized.
+        return $this->notices ?? [];
     }
 
     public function getQueries(): array

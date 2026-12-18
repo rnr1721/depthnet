@@ -24,7 +24,7 @@ use Psr\Log\LoggerInterface;
  */
 class EmbeddingService implements EmbeddingServiceInterface
 {
-    private const CACHE_VERSION = 'v1';
+    private const CACHE_VERSION = 'v2';
     private const CACHE_TTL     = 86400;
     private const MAX_TEXT_LEN  = 8000;
 
@@ -148,6 +148,22 @@ class EmbeddingService implements EmbeddingServiceInterface
         return $this->registry->isAvailableForPreset($preset);
     }
 
+    public function modelKey(AiPreset $preset): ?string
+    {
+        $provider = $this->resolveProvider($preset);
+
+        return $provider === null
+            ? null
+            : $provider->getDriverName() . ':' . $provider->getModelName();
+    }
+
+    public function threshold(AiPreset $preset, float $default): float
+    {
+        $floor = $this->resolveProvider($preset)?->getRelevanceFloor();
+
+        return $floor === null ? $default : max($default, $floor);
+    }
+
     // -------------------------------------------------------------------------
     // Private
     // -------------------------------------------------------------------------
@@ -175,11 +191,13 @@ class EmbeddingService implements EmbeddingServiceInterface
 
     private function cacheKey(string $text, EmbeddingProviderInterface $provider): string
     {
+        // The model is part of the key: two models of the same dimension
+        // (bge-m3 / gte-large) must never share cached vectors.
         return sprintf(
             'emb_%s_%s_%s_%s',
             self::CACHE_VERSION,
             $provider->getDriverName(),
-            hash('crc32', $provider->getDimension()),
+            hash('crc32', $provider->getModelName() . '|' . $provider->getDimension()),
             hash('sha256', $text),
         );
     }

@@ -2,6 +2,7 @@
 
 namespace App\Services\Agent\Enricher;
 
+use App\Services\Agent\Providers\Support\ModelCallLimit;
 use App\Contracts\Agent\CommandInstructionBuilderInterface;
 use App\Contracts\Agent\Enricher\EnricherResponseInterface;
 use App\Contracts\Agent\Enricher\PersonContextEnricherInterface;
@@ -128,36 +129,66 @@ class RagContextEnricher implements RagContextEnricherInterface
                 return $this->emptyResponse($preset, $ragPreset);
             }
 
+            // What failed or degraded this cycle — shown to the agent at the
+            // top of the RAG block, so "nothing found" and "couldn't look"
+            // are told apart.
+            $notices        = [];
+            $formulationErr = null;
+
             // Agent-provided queries only apply to the primary config
-            $queries = $this->trackStatus('rag_query', $ragPreset->getName(), fn () => $this->formulateQueries(
-                $ragPreset,
-                $initiatorPreset ?? $preset,
-                $context,
-                $config->is_primary
-            ));
+            try {
+                $queries = $this->trackStatus('rag_query', $ragPreset->getName(), fn () => $this->formulateQueries(
+                    $ragPreset,
+                    $initiatorPreset ?? $preset,
+                    $context,
+                    $config->is_primary
+                ));
+            } catch (\RuntimeException $e) {
+                // The formulator's provider failed. Don't lose the whole RAG
+                // for it: search by the latest message itself, and say so.
+                $formulationErr = $e;
+                $queries        = $this->fallbackQueries($context);
+                $notices[]      = sprintf(
+                    'query formulation (%s) failed: %s — %s',
+                    $ragPreset->getName(),
+                    $this->providerMessage($e),
+                    $queries !== [] ? 'searched by the latest message instead' : 'no message to search by'
+                );
+                $this->logger->warning('RAG: query formulation failed, falling back to the latest message', [
+                    'rag_preset_id' => $ragPreset->getId(),
+                    'error'         => $e->getMessage(),
+                ]);
+            }
 
             if (empty($queries)) {
+                if ($notices !== []) {
+                    return $this->noticeResponse($preset, $ragPreset, $config, $notices, $formulationErr);
+                }
                 $this->debugLog('empty queries, skipping search');
                 return $this->emptyResponse($preset, $ragPreset);
             }
 
             // ── Retrieve from all sources ────────────────────────────────────
             // Closure (not fn): $seenIds is accumulated by reference across configs.
-            $retrieval = $this->trackStatus('rag_search', $ragPreset->getName(), function () use ($preset, $context, $config, $queries, &$seenIds) {
-                return $this->runRetrieval($preset, $context, $config, $queries, $seenIds);
+            $retrieval = $this->trackStatus('rag_search', $ragPreset->getName(), function () use ($preset, $context, $config, $queries, &$seenIds, &$notices) {
+                return $this->runRetrieval($preset, $context, $config, $queries, $seenIds, $notices);
             });
 
             $this->logRetrieval($config, $queries, $retrieval);
 
             if ($this->isRetrievalEmpty($retrieval)) {
-                return $this->emptyResponse($preset, $ragPreset);
+                return $notices !== []
+                    ? $this->noticeResponse($preset, $ragPreset, $config, $notices, $formulationErr, $queries)
+                    : $this->emptyResponse($preset, $ragPreset);
             }
 
             // ── Build typed sections ─────────────────────────────────────────
             $sections = $this->buildSections($queries, $config, $retrieval);
 
             if (empty($sections)) {
-                return $this->emptyResponse($preset, $ragPreset);
+                return $notices !== []
+                    ? $this->noticeResponse($preset, $ragPreset, $config, $notices, $formulationErr, $queries)
+                    : $this->emptyResponse($preset, $ragPreset);
             }
 
             // ── Package into RagData ─────────────────────────────────────────
@@ -166,6 +197,7 @@ class RagContextEnricher implements RagContextEnricherInterface
                 sections:       $sections,
                 sourceConfigId: (int) $config->id,
                 priority:       (int) ($config->sort_order ?? 0),
+                notices:        $notices,
             );
 
             // ── Format text representation for UI message ────────────────────
@@ -199,10 +231,23 @@ class RagContextEnricher implements RagContextEnricherInterface
                 'trace'          => $e->getTraceAsString(),
             ]);
 
-            // Carry the error text for the pipeline to persist (or not, in warm-up).
+            // Carry the error text for the pipeline to persist (or not, in
+            // warm-up) — and a notice for the agent's own RAG block, so a
+            // failed layer is never silent.
             return new EnricherResponse(
                 mainPreset:            $preset,
                 voicePreset:           $ragPreset,
+                responseData:          new RagData(
+                    queries:        [],
+                    sections:       [],
+                    sourceConfigId: (int) ($config->id ?? 0),
+                    priority:       (int) ($config->sort_order ?? 0),
+                    notices:        [sprintf(
+                        'RAG layer %s failed: %s — nothing from it this cycle',
+                        $ragPreset ? '"' . $ragPreset->getName() . '"' : '#' . ($config->id ?? '?'),
+                        $this->providerMessage($e)
+                    )],
+                ),
                 systemMessage:         $errorMessage,
                 systemMessagePresetId: $ragPreset?->getId(),
             );
@@ -225,6 +270,7 @@ class RagContextEnricher implements RagContextEnricherInterface
         PresetRagConfig $config,
         array $queries,
         array &$seenIds,
+        array &$notices = [],
     ): array {
         $ragMode     = $config->getRagMode();
         $ragEngine   = $config->getRagEngine();
@@ -236,39 +282,49 @@ class RagContextEnricher implements RagContextEnricherInterface
 
         // Vector memory
         if ($config->hasVectorMemory()) {
-            [$primaryResults, $supplementResultsOnce] = $this->runVectorSearch(
-                $preset,
-                $queries[0],
-                $ragMode,
-                $ragEngine,
-                $searchLimit,
-                $seenIds
-            );
+            try {
+                [$primaryResults, $supplementResultsOnce, $embeddingDown] = $this->runVectorSearch(
+                    $preset,
+                    $queries[0],
+                    $ragMode,
+                    $ragEngine,
+                    $searchLimit,
+                    $seenIds
+                );
 
-            foreach ($primaryResults as $r) {
-                $seenIds['vm:' . ($r['document'] ?? $r['memory'])->id] = true;
-            }
-            foreach ($supplementResultsOnce as $r) {
-                $seenIds['vm:' . ($r['document'] ?? $r['memory'])->id] = true;
-            }
+                if ($embeddingDown) {
+                    $notices[] = 'notes: semantic (embedding) search unavailable — keyword search was used instead; '
+                        . 'matches by meaning may be missing';
+                }
 
-            // Flat search per remaining query
-            foreach ($queries as $i => $query) {
-                $flatService = $this->vectorMemoryFactory->make(VectorMemoryFactoryInterface::MODE_FLAT, $ragEngine);
-                $flatSearch  = $flatService->searchVectorMemories($preset, $query, [
-                    'search_limit' => $searchLimit,
-                    'boost_recent' => true,
-                ]);
+                foreach ($primaryResults as $r) {
+                    $seenIds['vm:' . ($r['document'] ?? $r['memory'])->id] = true;
+                }
+                foreach ($supplementResultsOnce as $r) {
+                    $seenIds['vm:' . ($r['document'] ?? $r['memory'])->id] = true;
+                }
 
-                if ($flatSearch['success'] ?? false) {
-                    foreach ($flatSearch['results'] ?? [] as $r) {
-                        $key = 'vm:' . ($r['document'] ?? $r['memory'])->id;
-                        if (!isset($seenIds[$key])) {
-                            $allFlatResults[] = $r;
-                            $seenIds[$key]    = true;
+                // Flat search per remaining query
+                foreach ($queries as $i => $query) {
+                    $flatService = $this->vectorMemoryFactory->make(VectorMemoryFactoryInterface::MODE_FLAT, $ragEngine);
+                    $flatSearch  = $flatService->searchVectorMemories($preset, $query, [
+                        'search_limit' => $searchLimit,
+                        'boost_recent' => true,
+                        'track_access' => false, // automatic retrieval is not recall — see updateAccessStats
+                    ]);
+
+                    if ($flatSearch['success'] ?? false) {
+                        foreach ($flatSearch['results'] ?? [] as $r) {
+                            $key = 'vm:' . ($r['document'] ?? $r['memory'])->id;
+                            if (!isset($seenIds[$key])) {
+                                $allFlatResults[] = $r;
+                                $seenIds[$key]    = true;
+                            }
                         }
                     }
                 }
+            } catch (\Throwable $e) {
+                $notices[] = $this->sourceNotice('notes', $e);
             }
         }
 
@@ -277,30 +333,34 @@ class RagContextEnricher implements RagContextEnricherInterface
         $journalNeighbours = [];
 
         if ($config->hasJournal()) {
-            foreach ($queries as $query) {
-                $hits = $this->journalService->searchEntries($preset, $query, $config->getRagJournalLimit());
-                foreach ($hits as $entry) {
-                    $key = 'journal:' . $entry->id;
-                    if (!isset($seenIds[$key])) {
-                        $journalAnchors[] = $entry;
-                        $seenIds[$key]    = true;
+            try {
+                foreach ($queries as $query) {
+                    $hits = $this->journalService->searchEntries($preset, $query, $config->getRagJournalLimit());
+                    foreach ($hits as $entry) {
+                        $key = 'journal:' . $entry->id;
+                        if (!isset($seenIds[$key])) {
+                            $journalAnchors[] = $entry;
+                            $seenIds[$key]    = true;
+                        }
                     }
                 }
-            }
 
-            $journalWindow = $config->getRagJournalContextWindow();
-            if ($journalWindow > 0 && !empty($journalAnchors)) {
-                $anchorIds = array_map(fn ($e) => $e->id, $journalAnchors);
-                $neighbours = $this->journalService->fetchNeighbours($preset, $anchorIds, $journalWindow);
+                $journalWindow = $config->getRagJournalContextWindow();
+                if ($journalWindow > 0 && !empty($journalAnchors)) {
+                    $anchorIds = array_map(fn ($e) => $e->id, $journalAnchors);
+                    $neighbours = $this->journalService->fetchNeighbours($preset, $anchorIds, $journalWindow);
 
-                foreach ($neighbours as $id => $entry) {
-                    // Skip if this neighbour is already an anchor or already seen
-                    $key = 'journal:' . $id;
-                    if (!isset($seenIds[$key])) {
-                        $journalNeighbours[$id] = $entry;
-                        $seenIds[$key]          = true;
+                    foreach ($neighbours as $id => $entry) {
+                        // Skip if this neighbour is already an anchor or already seen
+                        $key = 'journal:' . $id;
+                        if (!isset($seenIds[$key])) {
+                            $journalNeighbours[$id] = $entry;
+                            $seenIds[$key]          = true;
+                        }
                     }
                 }
+            } catch (\Throwable $e) {
+                $notices[] = $this->sourceNotice('journal', $e);
             }
         }
 
@@ -308,33 +368,37 @@ class RagContextEnricher implements RagContextEnricherInterface
         $ontologyResults = [];
 
         if ($config->hasOntology()) {
-            $retrievedText = $this->collectRetrievedText(
-                $primaryResults,
-                $supplementResultsOnce,
-                $allFlatResults,
-                $journalAnchors,
-                $queries,
-            );
+            try {
+                $retrievedText = $this->collectRetrievedText(
+                    $primaryResults,
+                    $supplementResultsOnce,
+                    $allFlatResults,
+                    $journalAnchors,
+                    $queries,
+                );
 
-            if (!empty($retrievedText)) {
-                $mentionedNodes = $this->ontologyService->findMentionedNodes($preset, $retrievedText);
+                if (!empty($retrievedText)) {
+                    $mentionedNodes = $this->ontologyService->findMentionedNodes($preset, $retrievedText);
 
-                foreach ($mentionedNodes as $node) {
-                    $key = 'ontology:' . $node->id;
-                    if (!isset($seenIds[$key])) {
-                        $snapshot = $this->ontologyService->getSnapshot($preset, [
-                            'node'  => $node->canonical_name,
-                            'depth' => 1,
-                        ]);
-                        if ($snapshot['success']) {
-                            $ontologyResults[] = [
-                                'node_id'  => $node->id,
-                                'snapshot' => $snapshot['message'],
-                            ];
-                            $seenIds[$key] = true;
+                    foreach ($mentionedNodes as $node) {
+                        $key = 'ontology:' . $node->id;
+                        if (!isset($seenIds[$key])) {
+                            $snapshot = $this->ontologyService->getSnapshot($preset, [
+                                'node'  => $node->canonical_name,
+                                'depth' => 1,
+                            ]);
+                            if ($snapshot['success']) {
+                                $ontologyResults[] = [
+                                    'node_id'  => $node->id,
+                                    'snapshot' => $snapshot['message'],
+                                ];
+                                $seenIds[$key] = true;
+                            }
                         }
                     }
                 }
+            } catch (\Throwable $e) {
+                $notices[] = $this->sourceNotice('relations', $e);
             }
         }
 
@@ -342,18 +406,22 @@ class RagContextEnricher implements RagContextEnricherInterface
         $skillResults = [];
 
         if ($config->hasSkills()) {
-            // Only experience skills reach RAG. Classic skills (user-made, imported
-            // from the library) are brought in deliberately, by loading them.
-            $skillResults = $this->skillService->searchItemsData(
-                $preset,
-                $queries[0],
-                $config->getRagSkillsLimit(),
-                includeFileSkills: true,   // a library skill the user marked as experience is allowed
-                experienceOnly: true
-            );
+            try {
+                // Only experience skills reach RAG. Classic skills (user-made, imported
+                // from the library) are brought in deliberately, by loading them.
+                $skillResults = $this->skillService->searchItemsData(
+                    $preset,
+                    $queries[0],
+                    $config->getRagSkillsLimit(),
+                    includeFileSkills: true,   // a library skill the user marked as experience is allowed
+                    experienceOnly: true
+                );
 
-            foreach ($skillResults as $item) {
-                $seenIds['skill:' . $item['skill_number'] . '.' . $item['item_number']] = true;
+                foreach ($skillResults as $item) {
+                    $seenIds['skill:' . $item['skill_number'] . '.' . $item['item_number']] = true;
+                }
+            } catch (\Throwable $e) {
+                $notices[] = $this->sourceNotice('skills', $e);
             }
         }
 
@@ -361,23 +429,27 @@ class RagContextEnricher implements RagContextEnricherInterface
         $fileResults = [];
 
         if ($config->hasFiles()) {
-            foreach ($queries as $query) {
-                $result = $this->fileService->search(
-                    preset:    $preset,
-                    query:     $query,
-                    limit:     $config->getRagResults(),
-                    threshold: 0.2,
-                );
+            try {
+                foreach ($queries as $query) {
+                    $result = $this->fileService->search(
+                        preset:    $preset,
+                        query:     $query,
+                        limit:     $config->getRagResults(),
+                        threshold: 0.2,
+                    );
 
-                if ($result['success'] ?? false) {
-                    foreach ($result['results'] ?? [] as $r) {
-                        $key = 'file_chunk:' . $r['chunk']->id;
-                        if (!isset($seenIds[$key])) {
-                            $fileResults[] = $r;
-                            $seenIds[$key] = true;
+                    if ($result['success'] ?? false) {
+                        foreach ($result['results'] ?? [] as $r) {
+                            $key = 'file_chunk:' . $r['chunk']->id;
+                            if (!isset($seenIds[$key])) {
+                                $fileResults[] = $r;
+                                $seenIds[$key] = true;
+                            }
                         }
                     }
                 }
+            } catch (\Throwable $e) {
+                $notices[] = $this->sourceNotice('files', $e);
             }
         }
 
@@ -385,7 +457,11 @@ class RagContextEnricher implements RagContextEnricherInterface
         $personsSection = null;
 
         if ($config->hasPersons()) {
-            $personsSection = $this->personEnricher->enrichAsSection($preset, $context);
+            try {
+                $personsSection = $this->personEnricher->enrichAsSection($preset, $context);
+            } catch (\Throwable $e) {
+                $notices[] = $this->sourceNotice('persons', $e);
+            }
         }
 
         return [
@@ -708,6 +784,7 @@ class RagContextEnricher implements RagContextEnricherInterface
         $primarySearch  = $primaryService->searchVectorMemories($preset, $query, [
             'search_limit' => $searchLimit,
             'boost_recent' => true,
+            'track_access' => false, // automatic retrieval is not recall — see updateAccessStats
         ]);
 
         $primaryResults = [];
@@ -730,6 +807,7 @@ class RagContextEnricher implements RagContextEnricherInterface
             $flatSearch  = $flatService->searchVectorMemories($preset, $query, [
                 'search_limit' => $searchLimit,
                 'boost_recent' => true,
+                'track_access' => false, // automatic retrieval is not recall — see updateAccessStats
             ]);
 
             if ($flatSearch['success'] ?? false) {
@@ -755,7 +833,15 @@ class RagContextEnricher implements RagContextEnricherInterface
             }
         }
 
-        return [$cleanPrimary, array_merge($supplementResults, $embeddingFallback)];
+        // The embedding engine was asked for, results came back, but not from
+        // embeddings: the provider failed (or no capability is configured).
+        $embeddingDown = $engine === VectorMemoryFactoryInterface::ENGINE_EMBEDDING
+            && ($primarySearch['success'] ?? false)
+            && !empty($primarySearch['results'])
+            && empty($primarySearch['temporal'])
+            && !($primarySearch['embedding_used'] ?? false);
+
+        return [$cleanPrimary, array_merge($supplementResults, $embeddingFallback), $embeddingDown];
     }
 
     // ── Query formulation ─────────────────────────────────────────────────────
@@ -828,7 +914,13 @@ class RagContextEnricher implements RagContextEnricherInterface
                 ],
             );
 
-            $response = $engine->generate($dto);
+            // Bounded: a stalled formulator must not stall the cycle. On
+            // timeout the provider returns an error response, which becomes a
+            // RAG STATUS notice and a search by the latest message instead.
+            $response = ModelCallLimit::within(
+                (int) config('ai.rag.formulation_timeout', 30),
+                fn () => $engine->generate($dto)
+            );
 
             if ($response->isError()) {
                 // LLM call failed (rate limit, network, auth, etc.) — surface this
@@ -902,6 +994,93 @@ class RagContextEnricher implements RagContextEnricherInterface
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * Queries to use when the formulator is down: the latest message itself.
+     *
+     * @return string[]
+     */
+    private function fallbackQueries(array $context): array
+    {
+        $last = collect($context)
+            ->filter(fn ($m) => in_array($m['role'] ?? '', ['user', 'assistant', 'thinking'], true)
+                && trim((string) ($m['content'] ?? '')) !== '')
+            ->last();
+
+        if ($last === null) {
+            return [];
+        }
+
+        $text = trim(preg_replace('/\s+/u', ' ', strip_tags((string) $last['content'])) ?? '');
+
+        return $this->sanitizeQueries([mb_substr($text, 0, 300)]);
+    }
+
+    /**
+     * The provider's own words, made safe for a prompt: first line, without
+     * our wrapper prefix, keys or URLs, and short. The stack trace stays in
+     * the log.
+     */
+    private function providerMessage(\Throwable $e): string
+    {
+        $msg = trim(strtok($e->getMessage(), "\n") ?: '');
+        $msg = preg_replace('/^Query formulation failed:\s*/i', '', $msg) ?? $msg;
+        $msg = preg_replace('/\b(sk|pk|key|token)[-_][A-Za-z0-9._-]{4,}/i', '$1_***', $msg) ?? $msg;
+        $msg = preg_replace('#https?://\S+#', '', $msg) ?? $msg;
+        $msg = trim(preg_replace('/\s+/', ' ', $msg) ?? $msg);
+
+        if ($msg === '') {
+            $msg = class_basename($e);
+        }
+
+        return mb_strlen($msg) > 240 ? mb_substr($msg, 0, 239) . '…' : $msg;
+    }
+
+    private function sourceNotice(string $source, \Throwable $e): string
+    {
+        $this->logger->error("RagContextEnricher: source '{$source}' failed: " . $e->getMessage(), [
+            'trace' => $e->getTraceAsString(),
+        ]);
+
+        return "{$source}: search failed — " . $this->providerMessage($e) . ' — skipped this cycle';
+    }
+
+    /**
+     * A response that carries only notices — nothing was retrieved, but the
+     * agent must learn why.
+     *
+     * @param string[] $notices
+     * @param string[] $queries
+     */
+    private function noticeResponse(
+        AiPreset $preset,
+        AiPreset $ragPreset,
+        PresetRagConfig $config,
+        array $notices,
+        ?\Throwable $formulationErr,
+        array $queries = [],
+    ): EnricherResponseInterface {
+        $payload = new RagData(
+            queries:        $queries,
+            sections:       [],
+            sourceConfigId: (int) $config->id,
+            priority:       (int) ($config->sort_order ?? 0),
+            notices:        $notices,
+        );
+
+        $text = $this->ragFormatter->formatIndividual($payload);
+
+        return new EnricherResponse(
+            mainPreset:            $preset,
+            voicePreset:           $ragPreset,
+            response:              $text,
+            responseData:          $payload,
+            systemMessage:         $formulationErr !== null
+                ? sprintf("[RAG ERROR — %s]\n%s", $ragPreset->getName(), $formulationErr->getMessage())
+                : ($text !== '' ? $text : null),
+            systemMessagePresetId: $ragPreset->getId(),
+        );
+    }
 
     private function emptyResponse(AiPreset $mainPreset, ?AiPreset $ragPreset = null): EnricherResponseInterface
     {

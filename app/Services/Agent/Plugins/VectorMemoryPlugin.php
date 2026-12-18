@@ -2,6 +2,7 @@
 
 namespace App\Services\Agent\Plugins;
 
+use App\Services\Agent\VectorMemory\NoteForgetter;
 use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\Memory\MemoryServiceInterface;
 use App\Contracts\Agent\PlaceholderServiceInterface;
@@ -67,6 +68,7 @@ class VectorMemoryPlugin implements CommandPluginInterface
         protected ShortcodeScopeResolverServiceInterface $shortcodeScopeResolver,
         protected PlaceholderServiceInterface $placeholderService,
         protected SearchDateParserInterface $searchDateParser,
+        protected NoteForgetter $noteForgetter,
     ) {
         $this->vectorMemoryService = $this->vectorMemoryFactory->make();
     }
@@ -874,29 +876,23 @@ class VectorMemoryPlugin implements CommandPluginInterface
                 }
             }
 
-            // If not a valid ID, search by content (across all domains intentionally —
-            // ID-based delete remains the precise tool; content-based is a convenience)
-            $searchResult = $this->vectorMemoryService->searchVectorMemories($context->preset, $identifier, [
-                'search_limit' => 1,
-                'similarity_threshold' => 0.3
-            ]);
+            // Not an id: by content — deleted only on a near-verbatim match,
+            // otherwise the agent gets candidates with ids (NoteForgetter).
+            $result = $this->noteForgetter->forgetByContent(
+                $this->vectorMemoryService,
+                $context->preset,
+                $identifier,
+                'delete it by id'
+            );
 
-            if (!$searchResult['success'] || empty($searchResult['results'])) {
-                return "No memory found matching '{$identifier}'. Try using exact ID or different search terms.";
-            }
-
-            $memory = $searchResult['results'][0]['memory'];
-            $similarity = round($searchResult['results'][0]['similarity'] * 100, 1);
-
-            $deleteResult = $this->vectorMemoryService->deleteVectorMemory($context->preset, $memory->id);
-
-            if ($deleteResult['success']) {
+            if (isset($result['deleted']) && $result['success']) {
+                $memory  = $result['deleted'];
                 $preview = $this->truncateContent($memory->content, 60);
-                $domain = $memory->domain ?? VectorMemory::DEFAULT_DOMAIN;
-                return "Deleted memory (ID:{$memory->id}, domain:{$domain}, {$similarity}% match): {$preview}";
+                $domain  = $memory->domain ?? VectorMemory::DEFAULT_DOMAIN;
+                return "Deleted memory (ID:{$memory->id}, domain:{$domain}): {$preview}";
             }
 
-            return $deleteResult['message'];
+            return $result['message'];
 
         } catch (\Throwable $e) {
             $this->logger->error("VectorMemoryPlugin::delete error: " . $e->getMessage());

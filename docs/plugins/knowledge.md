@@ -76,7 +76,9 @@ Optional `args` per nature:
 
 Each result is tagged with the source it came from, and the header states which sources were searched — so "nothing found" is never ambiguous about scope.
 
-> **Two things worth knowing about recall results.** For **episodes**, the first hit is marked with a ★ — that's the strongest semantic match. A few recent entries may be blended into the tail regardless of the query, so trust the head and treat the tail as possibly recency-based. For **relations**, recall matches by the **entity name appearing in your query**, not by meaning — so search for the *name* of the thing, not a description of it.
+> **Reading recall results.** Notes and episodes found by meaning carry their similarity, e.g. `(63%)` — search always returns the *nearest* records, so a low percentage means "nothing really related", not a memory. For **episodes**, the first hit is marked with a ★ — the strongest match. **People** named in the query (by any alias) come first, marked `by name`. **Relations** are matched by name, not by meaning: recall snapshots the entities your query names, the ontology node of each person in the answer (matched through any of the person's names), and up to three entities named in the records it found — skipping ones named in every found record (yourself, your main interlocutor), which would say nothing about this recall.
+>
+> Note ids shown as `[#123]` are what `forget` takes.
 
 ### relate — link two named things
 
@@ -94,7 +96,13 @@ Use `relate` when you're connecting two entities. Use `remember` with `nature: r
 [knowledge]{"op":"forget","nature":"note","args":{"content":"the outdated fact to drop"}}[/knowledge]
 ```
 
-Forgetting currently works for **notes only** (semantic memory) — by `content` (deletes the best match) or by `id`. Removing a person, relation, skill, or episode isn't supported through knowledge yet; use that subsystem's own tool for now. Ask to forget another kind and the tool tells you so plainly, rather than failing silently.
+Forgetting currently works for **notes only** (semantic memory). The reliable way is by `id` — recalled notes show it as `[#123]`:
+
+```
+[knowledge]{"op":"forget","nature":"note","args":{"id":123}}[/knowledge]
+```
+
+By `content`, a note is deleted only when the match is near-verbatim (similarity ≥ 0.92) and clearly ahead of the next candidate. Otherwise nothing is deleted: the tool answers with up to five candidates and their ids, and the agent forgets the right one by id. Associative neighbours and time-window listings are never deletion candidates — their score doesn't measure the match to what was asked. Deletion is irreversible, so a wrong guess is treated as worse than an extra step. Removing a person, relation, skill, or episode isn't supported through knowledge yet; use that subsystem's own tool for now. Ask to forget another kind and the tool tells you so plainly, rather than failing silently.
 
 ## Input modes
 

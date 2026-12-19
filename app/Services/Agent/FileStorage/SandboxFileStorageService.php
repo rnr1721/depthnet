@@ -4,6 +4,7 @@ namespace App\Services\Agent\FileStorage;
 
 use App\Contracts\Agent\FileStorage\FileStorageServiceInterface;
 use App\Contracts\Agent\PresetSandboxServiceInterface;
+use App\Contracts\Sandbox\SandboxManagerInterface;
 use App\Models\AiPreset;
 use App\Models\File;
 use Illuminate\Http\UploadedFile;
@@ -12,15 +13,20 @@ use Psr\Log\LoggerInterface;
 /**
  * Sandbox storage driver.
  *
- * Files live inside the preset's assigned sandbox home directory,
- * which is bind-mounted into Laravel at /shared/{sandbox_name}/:
+ * Files live in the home of the preset's assigned sandbox, whatever the
+ * backend (Docker container, SSH host):
  *
- *   Without project: /shared/{sandbox_name}/workspace/presets/{preset_id}/files/{filename}
- *   With project:    /shared/{sandbox_name}/projects/{project_slug}/files/{filename}
+ *   Without project: ~/files/{filename}
+ *   With project:    ~/projects/{project_slug}/files/{filename}
+ *
+ * files.storage_path keeps that home-relative path. Every read and write goes
+ * through the sandbox manager, so the driver never assumes the home is
+ * mounted here. Where it is (Docker), absolutePath() is the file itself;
+ * where it isn't (SSH), it is a local copy fetched for processors and
+ * downloads, refreshed when the sandbox file changes size.
  *
  * The agent has full read/write access via TerminalPlugin — it can read,
- * modify, create and delete files as sandbox-user.
- * Suitable for autonomous agent workspaces and project outputs.
+ * modify, create and delete files as the sandbox user.
  */
 class SandboxFileStorageService implements FileStorageServiceInterface
 {
@@ -28,6 +34,7 @@ class SandboxFileStorageService implements FileStorageServiceInterface
 
     public function __construct(
         protected PresetSandboxServiceInterface $sandboxService,
+        protected SandboxManagerInterface $sandboxManager,
         protected LoggerInterface $logger,
     ) {
     }
@@ -41,63 +48,63 @@ class SandboxFileStorageService implements FileStorageServiceInterface
     /** @inheritDoc */
     public function store(UploadedFile $upload, AiPreset $preset, ?string $projectSlug = null): string
     {
-        $sandboxName = $this->resolveSandboxName($preset);
-        $directory   = $this->absoluteDirectory($sandboxName, $preset, $projectSlug);
+        $sandboxId = $this->resolveSandboxId($preset);
+        $directory = $this->relativeDirectory($projectSlug);
+        $filename  = $this->uniqueFilename($upload, $sandboxId, $directory);
+        $relative  = "{$directory}/{$filename}";
 
-        if (!is_dir($directory)) {
-            mkdir($directory, 0755, true);
-        }
-
-        $filename = $this->uniqueFilename($upload, $directory);
-
-        if (!$upload->move($directory, $filename)) {
-            throw new \RuntimeException(
-                "SandboxFileStorageService: failed to move file '{$filename}' to '{$directory}'"
-            );
-        }
-
-        // Store path relative to /shared/{sandbox_name}/ so it's portable
-        $relativePath = $this->relativeDirectory($preset, $projectSlug) . "/{$filename}";
+        $this->sandboxManager->putFile($sandboxId, $upload->getRealPath(), $relative);
+        @unlink($upload->getRealPath()); // as move() did: the upload is consumed
 
         $this->logger->info('SandboxFileStorageService: file stored', [
             'preset_id'    => $preset->id,
-            'sandbox_name' => $sandboxName,
+            'sandbox_id'   => $sandboxId,
             'project_slug' => $projectSlug,
-            'path'         => $relativePath,
+            'path'         => $relative,
         ]);
 
-        return $relativePath;
+        return $relative;
     }
 
     /** @inheritDoc */
     public function absolutePath(File $file): string
     {
-        $sandboxName = $this->resolveSandboxNameForFile($file);
-        return $this->sharedRoot() . "/{$sandboxName}/{$file->storage_path}";
+        $sandboxId = $this->resolveSandboxIdForFile($file);
+
+        $local = $this->sandboxManager->localPath($sandboxId, $file->storage_path);
+        if ($local !== null) {
+            return $local;
+        }
+
+        return $this->fetchToCache($file, $sandboxId);
     }
 
-    /** @inheritDoc */
+    /**
+     * Directory inside the sandbox, as the agent sees it (home + relative).
+     *
+     * @inheritDoc
+     */
     public function workspacePath(AiPreset $preset, ?string $projectSlug = null): string
     {
-        $sandboxName = $this->resolveSandboxName($preset);
-        return $this->absoluteDirectory($sandboxName, $preset, $projectSlug);
+        $sandboxId = $this->resolveSandboxId($preset);
+
+        return rtrim($this->sandboxManager->getHomeDirectory($sandboxId), '/') . '/' . $this->relativeDirectory($projectSlug);
     }
 
     /** @inheritDoc */
     public function delete(File $file): bool
     {
-        $path = $this->absolutePath($file);
+        $sandboxId = $this->resolveSandboxIdForFile($file);
+        $deleted   = $this->sandboxManager->deleteFile($sandboxId, $file->storage_path);
 
-        if (!file_exists($path)) {
-            return true;
+        foreach (glob($this->cacheDir() . "/{$file->id}-*") ?: [] as $copy) {
+            @unlink($copy);
         }
-
-        $deleted = unlink($path);
 
         if (!$deleted) {
             $this->logger->warning('SandboxFileStorageService: failed to delete file', [
                 'file_id' => $file->id,
-                'path'    => $path,
+                'path'    => $file->storage_path,
             ]);
         }
 
@@ -107,7 +114,7 @@ class SandboxFileStorageService implements FileStorageServiceInterface
     /** @inheritDoc */
     public function exists(File $file): bool
     {
-        return file_exists($this->absolutePath($file));
+        return $this->sandboxManager->pathExists($this->resolveSandboxIdForFile($file), $file->storage_path);
     }
 
     // -------------------------------------------------------------------------
@@ -115,11 +122,11 @@ class SandboxFileStorageService implements FileStorageServiceInterface
     // -------------------------------------------------------------------------
 
     /**
-     * Resolve sandbox name for a preset via PresetSandboxService.
+     * The sandbox assigned to the preset.
      *
      * @throws \RuntimeException if no sandbox is assigned
      */
-    private function resolveSandboxName(AiPreset $preset): string
+    private function resolveSandboxId(AiPreset $preset): string
     {
         $assignment = $this->sandboxService->getAssignedSandbox($preset->id);
 
@@ -129,18 +136,13 @@ class SandboxFileStorageService implements FileStorageServiceInterface
             );
         }
 
-        $sandboxId    = $assignment['sandbox']->id;
-        $sharedPrefix = config('sandbox.sandbox.shared_prefix', 'sandbox');
-
-        return "{$sharedPrefix}-{$sandboxId}"; // 'sandbox-qwen'
+        return $assignment['sandbox']->id;
     }
 
     /**
-     * Resolve sandbox name using the preset relation on the file.
-     *
      * @throws \RuntimeException if preset or sandbox is unavailable
      */
-    private function resolveSandboxNameForFile(File $file): string
+    private function resolveSandboxIdForFile(File $file): string
     {
         if (!$file->preset) {
             throw new \RuntimeException(
@@ -148,30 +150,46 @@ class SandboxFileStorageService implements FileStorageServiceInterface
             );
         }
 
-        return $this->resolveSandboxName($file->preset);
+        return $this->resolveSandboxId($file->preset);
     }
 
     /**
-     * Absolute directory on the host filesystem.
-     */
-    private function absoluteDirectory(string $sandboxName, AiPreset $preset, ?string $projectSlug): string
-    {
-        return $this->sharedRoot() . "/{$sandboxName}/" . $this->relativeDirectory($preset, $projectSlug);
-    }
-
-    /**
-     * Relative directory inside the sandbox home, stored in files.storage_path prefix.
-     *
      * Without project: files            (~/files — shared by every preset on this sandbox)
      * With project:    projects/{project_slug}/files
      */
-    private function relativeDirectory(AiPreset $preset, ?string $projectSlug): string
+    private function relativeDirectory(?string $projectSlug): string
     {
-        if ($projectSlug) {
-            return "projects/{$projectSlug}/files";
+        return $projectSlug ? "projects/{$projectSlug}/files" : 'files';
+    }
+
+    /**
+     * A local copy for code that needs a path (text extraction, vision,
+     * downloads). Named after the file id and the sandbox file's size, so an
+     * edit by the agent that changes the size fetches again.
+     */
+    private function fetchToCache(File $file, string $sandboxId): string
+    {
+        $dir = $this->cacheDir();
+        if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+            throw new \RuntimeException("SandboxFileStorageService: cannot create {$dir}");
         }
 
-        return "files";
+        $ext  = pathinfo($file->storage_path, PATHINFO_EXTENSION);
+        $path = "{$dir}/{$file->id}-" . substr(hash('sha256', $sandboxId . '|' . $file->storage_path), 0, 12)
+            . ($ext !== '' ? ".{$ext}" : '');
+
+        if (!is_file($path) || $file->size === null || filesize($path) !== (int) $file->size) {
+            $tmp = $path . '.part';
+            $this->sandboxManager->fetchFile($sandboxId, $file->storage_path, $tmp);
+            rename($tmp, $path);
+        }
+
+        return $path;
+    }
+
+    private function cacheDir(): string
+    {
+        return storage_path('app/sandbox-file-cache');
     }
 
     /**
@@ -184,7 +202,7 @@ class SandboxFileStorageService implements FileStorageServiceInterface
      * file, with two DB records pointing at it, so deleting either removed the
      * other's content too.
      */
-    private function uniqueFilename(UploadedFile $upload, string $directory): string
+    private function uniqueFilename(UploadedFile $upload, string $sandboxId, string $directory): string
     {
         $name = $this->sanitizeFilename($upload->getClientOriginalName());
 
@@ -193,7 +211,7 @@ class SandboxFileStorageService implements FileStorageServiceInterface
         $dot  = $ext !== '' ? ".{$ext}" : '';
 
         $candidate = $name;
-        for ($i = 2; file_exists("{$directory}/{$candidate}"); $i++) {
+        for ($i = 2; $this->sandboxManager->pathExists($sandboxId, "{$directory}/{$candidate}"); $i++) {
             $candidate = "{$base} ({$i}){$dot}";
         }
 
@@ -212,15 +230,4 @@ class SandboxFileStorageService implements FileStorageServiceInterface
 
         return $name !== '' ? $name : 'file_' . uniqid();
     }
-
-    /**
-     * Root where all sandbox home directories are bind-mounted into Laravel.
-     *
-     * @return string
-     */
-    private function sharedRoot(): string
-    {
-        return rtrim(config('sandbox.sandbox.shared_path', '/shared'), '/');
-    }
-
 }

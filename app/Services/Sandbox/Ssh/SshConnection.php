@@ -34,11 +34,12 @@ class SshConnection
     }
 
     /**
+     * @param  string|resource|null $stdin  bytes or an open stream fed to the command
      * @return array{exit_code:int, output:string, error:string}
      * @throws SandboxException          when ssh itself cannot connect
      * @throws ProcessTimedOutException  when the local process outlives $timeout
      */
-    public function run(string $remoteCommand, int $timeout, ?string $stdin = null): array
+    public function run(string $remoteCommand, int $timeout, mixed $stdin = null): array
     {
         $process = new Process(
             [...$this->baseArgs(), '-T', '--', $this->destination(), $remoteCommand],

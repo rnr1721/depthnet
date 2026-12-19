@@ -997,6 +997,54 @@ class DockerSandboxManager implements SandboxBackendInterface
         return EnvironmentProbe::parse($result->output);
     }
 
+    public function putFile(string $sandboxId, string $localFile, string $remotePath): void
+    {
+        if (!is_file($localFile)) {
+            throw new SandboxException("Source file not found: {$localFile}", 0, null, $sandboxId);
+        }
+
+        $target = $this->localPathFor($sandboxId, $remotePath);
+        $dir    = dirname($target);
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new SandboxException("Cannot create {$dir}", 0, null, $sandboxId);
+        }
+
+        $tmp = $dir . '/.' . basename($target) . '.tmp-' . bin2hex(random_bytes(4));
+        if (!@copy($localFile, $tmp) || !@rename($tmp, $target)) {
+            @unlink($tmp);
+            throw new SandboxException("Cannot write {$remotePath}", 0, null, $sandboxId);
+        }
+        @chmod($target, 0644);
+    }
+
+    public function fetchFile(string $sandboxId, string $remotePath, string $localFile): void
+    {
+        $source = $this->localPathFor($sandboxId, $remotePath);
+        if (!is_file($source) || !@copy($source, $localFile)) {
+            throw new SandboxException("Cannot read {$remotePath}", 0, null, $sandboxId);
+        }
+    }
+
+    public function deleteFile(string $sandboxId, string $remotePath): bool
+    {
+        $path = $this->localPathFor($sandboxId, $remotePath);
+        if (is_dir($path) && !is_link($path)) {
+            return false;
+        }
+
+        return !file_exists($path) && !is_link($path) ? true : @unlink($path);
+    }
+
+    /** The bind mount: the app reads sandbox files in place. */
+    public function localPath(string $sandboxId, string $remotePath): ?string
+    {
+        try {
+            return $this->localPathFor($sandboxId, $remotePath);
+        } catch (SandboxException) {
+            return null;
+        }
+    }
+
     /**
      * Map a home-relative path to the app-side path of the bind mount.
      * Refuses absolute paths, `..` and odd sandbox ids.

@@ -357,6 +357,71 @@ SH;
         }
     }
 
+    public function putFile(string $sandboxId, string $localFile, string $remotePath): void
+    {
+        $host = $this->host($sandboxId);
+        $rel  = EnvironmentProbe::relativePath($remotePath, $sandboxId);
+
+        if (!is_file($localFile) || ($in = @fopen($localFile, 'rb')) === false) {
+            throw new SandboxException("Source file not found: {$localFile}", 0, null, $sandboxId);
+        }
+        if (filesize($localFile) > self::MAX_PUT_BYTES) {
+            fclose($in);
+            throw new SandboxException('File too large to deliver over SSH', 0, null, $sandboxId);
+        }
+
+        $script = 'set -e; cd "$HOME"; t=' . escapeshellarg($rel) . '; d=$(dirname "$t"); mkdir -p "$d"; '
+            . 'tmp=$(mktemp "$d/.$(basename "$t").tmp-XXXXXX"); trap \'rm -f "$tmp"\' EXIT; '
+            . 'cat > "$tmp"; chmod 644 "$tmp"; mv -f "$tmp" "$t"';
+
+        try {
+            $res = $this->connector->connection($host)->run('bash -c ' . escapeshellarg($script), 600, $in);
+        } finally {
+            if (is_resource($in)) {
+                fclose($in);
+            }
+        }
+
+        if ($res['exit_code'] !== 0) {
+            throw new SandboxException("Writing {$rel} on {$host->name} failed: " . trim($res['error']), 0, null, $sandboxId);
+        }
+    }
+
+    public function fetchFile(string $sandboxId, string $remotePath, string $localFile): void
+    {
+        $host = $this->host($sandboxId);
+        $rel  = EnvironmentProbe::relativePath($remotePath, $sandboxId);
+
+        $script = 'cd "$HOME" && f=' . escapeshellarg($rel) . ' && [ -f "$f" ] && '
+            . '[ "$(wc -c < "$f")" -le ' . self::MAX_PUT_BYTES . ' ] && cat "$f"';
+        $res = $this->connector->connection($host)->run('bash -c ' . escapeshellarg($script), 600);
+
+        if ($res['exit_code'] !== 0) {
+            throw new SandboxException("Cannot read {$rel} on {$host->name}", 0, null, $sandboxId);
+        }
+        if (@file_put_contents($localFile, $res['output']) === false) {
+            throw new SandboxException("Cannot write {$localFile}", 0, null, $sandboxId);
+        }
+    }
+
+    public function deleteFile(string $sandboxId, string $remotePath): bool
+    {
+        $rel = EnvironmentProbe::relativePath($remotePath, $sandboxId);
+        $res = $this->connector->connection($this->host($sandboxId))->run(
+            'bash -c ' . escapeshellarg('cd "$HOME" && f=' . escapeshellarg($rel)
+                . ' && if [ -d "$f" ] && [ ! -L "$f" ]; then exit 1; fi && rm -f -- "$f"'),
+            30
+        );
+
+        return $res['exit_code'] === 0;
+    }
+
+    /** Nothing is mirrored locally: read with fetchFile(). */
+    public function localPath(string $sandboxId, string $remotePath): ?string
+    {
+        return null;
+    }
+
     public function probe(string $sandboxId): array
     {
         $result = $this->executeCommand($sandboxId, EnvironmentProbe::script(), 'sandbox-user', 20);

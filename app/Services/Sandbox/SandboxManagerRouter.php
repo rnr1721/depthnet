@@ -131,4 +131,24 @@ class SandboxManagerRouter implements SandboxManagerInterface
     {
         return $this->backends->forSandbox($sandboxId)->probe($sandboxId);
     }
+
+    public function putFile(string $sandboxId, string $localFile, string $remotePath): void
+    {
+        $this->backends->forSandbox($sandboxId)->putFile($sandboxId, $localFile, $remotePath);
+    }
+
+    public function fetchFile(string $sandboxId, string $remotePath, string $localFile): void
+    {
+        $this->backends->forSandbox($sandboxId)->fetchFile($sandboxId, $remotePath, $localFile);
+    }
+
+    public function deleteFile(string $sandboxId, string $remotePath): bool
+    {
+        return $this->backends->forSandbox($sandboxId)->deleteFile($sandboxId, $remotePath);
+    }
+
+    public function localPath(string $sandboxId, string $remotePath): ?string
+    {
+        return $this->backends->forSandbox($sandboxId)->localPath($sandboxId, $remotePath);
+    }
 }

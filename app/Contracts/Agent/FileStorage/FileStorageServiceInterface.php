@@ -16,7 +16,7 @@ use Illuminate\Http\UploadedFile;
  *
  * Drivers:
  *   - LaravelFileStorageService  → Laravel storage disk (read-only for agent)
- *   - SandboxFileStorageService  → Preset sandbox /shared/{name}/... (full agent access)
+ *   - SandboxFileStorageService  → home of the preset's sandbox, any backend (full agent access)
  */
 interface FileStorageServiceInterface
 {

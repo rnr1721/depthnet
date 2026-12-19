@@ -43,8 +43,8 @@ class SshSandboxBackendTest extends TestCase
         (require database_path('migrations/2026_12_19_200000_create_sandbox_ssh_hosts_table.php'))->up();
 
         $connection = Mockery::mock(SshConnection::class);
-        $connection->shouldReceive('run')->andReturnUsing(function (string $cmd, int $timeout, ?string $stdin = null) {
-            $this->runs[] = compact('cmd', 'timeout', 'stdin');
+        $connection->shouldReceive('run')->andReturnUsing(function (string $cmd, int $timeout, mixed $stdin = null) {
+            $this->runs[] = ['cmd' => $cmd, 'timeout' => $timeout, 'stdin' => is_resource($stdin) ? stream_get_contents($stdin) : $stdin];
 
             return array_shift($this->answers) ?? ['exit_code' => 0, 'output' => '', 'error' => ''];
         });

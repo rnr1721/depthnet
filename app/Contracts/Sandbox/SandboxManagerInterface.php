@@ -166,6 +166,35 @@ interface SandboxManagerInterface
     public function pathExists(string $sandboxId, string $remotePath): bool;
 
     /**
+     * Write one local file into the sandbox at $remotePath (relative to home),
+     * creating parent directories. Replaces an existing file whole: a reader
+     * sees the old or the new content, never half.
+     *
+     * @throws SandboxException on failure
+     */
+    public function putFile(string $sandboxId, string $localFile, string $remotePath): void;
+
+    /**
+     * Copy one sandbox file (relative to home) to a local path.
+     *
+     * @throws SandboxException when it is missing or cannot be read
+     */
+    public function fetchFile(string $sandboxId, string $remotePath, string $localFile): void;
+
+    /**
+     * Delete one file (relative to home). True when it is gone afterwards,
+     * including when it never existed. Never removes directories.
+     */
+    public function deleteFile(string $sandboxId, string $remotePath): bool;
+
+    /**
+     * Where this app can read the file directly, when the backend mirrors the
+     * sandbox home locally (Docker's bind mount); null when it doesn't (SSH),
+     * and the caller has to fetchFile() instead.
+     */
+    public function localPath(string $sandboxId, string $remotePath): ?string;
+
+    /**
      * One read-only look at the sandbox environment, as a flat key => value map:
      *   os, python (x.y), pip (pip3|module|none), node, sudo (1|0), venv, venv_writable,
      *   tmp_noexec (1|0), mem_limit, home, bashrc (1|0)

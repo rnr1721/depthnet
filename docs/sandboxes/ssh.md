@@ -44,6 +44,10 @@ does not install anything itself.
 
 ## Setup
 
+The hypervisor page (Admin → Sandboxes) does all of this: **Add SSH host**
+scans the host key and shows its fingerprints, gives you the commands for the
+machine, and **Check** reports what is missing. The same steps from the console:
+
 1. Enable the backend in `.env` and restart:
 
    ```

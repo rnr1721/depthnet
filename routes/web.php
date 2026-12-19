@@ -23,6 +23,7 @@ use App\Http\Controllers\Admin\PresetPluginDataController;
 use App\Http\Controllers\Admin\PresetPromptController;
 use App\Http\Controllers\Admin\PresetRagConfigController;
 use App\Http\Controllers\Admin\PresetSandboxController;
+use App\Http\Controllers\Admin\SandboxBackendController;
 use App\Http\Controllers\Admin\SandboxController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\SkillController;
@@ -477,6 +478,18 @@ Route::middleware('auth')->group(function () {
             Route::prefix('sandboxes')->name('sandboxes.')->group(function () {
                 Route::get('/', [SandboxController::class, 'index'])->name('index');
                 Route::get('/list', [SandboxController::class, 'list'])->name('list');
+
+                // Backends and SSH hosts — before the /{sandboxId} routes.
+                Route::get('/backends', [SandboxBackendController::class, 'index'])->name('backends');
+                Route::prefix('ssh-hosts')->name('ssh.')->group(function () {
+                    Route::post('/scan', [SandboxBackendController::class, 'scan'])->name('scan');
+                    Route::post('/', [SandboxBackendController::class, 'store'])->name('store');
+                    Route::get('/{name}/setup', [SandboxBackendController::class, 'setup'])->name('setup');
+                    Route::post('/{name}/check', [SandboxBackendController::class, 'check'])->name('check');
+                    Route::post('/{name}/pin', [SandboxBackendController::class, 'pin'])->name('pin');
+                    Route::post('/{name}/toggle', [SandboxBackendController::class, 'toggle'])->name('toggle');
+                    Route::delete('/{name}', [SandboxBackendController::class, 'destroy'])->name('destroy');
+                });
                 Route::get('/config', [SandboxController::class, 'getConfig'])->name('config');
                 Route::post('/', [SandboxController::class, 'store'])->name('store');
                 Route::get('/{sandboxId}', [SandboxController::class, 'show'])->name('show');

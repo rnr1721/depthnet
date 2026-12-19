@@ -21,7 +21,7 @@
                             <p :class="[
                                 'text-sm',
                                 isDark ? 'text-gray-400' : 'text-gray-600'
-                            ]">{{ sandbox.type }}</p>
+                            ]">{{ isSsh(sandbox) ? sandbox.image : sandbox.type }}</p>
                         </div>
                     </div>
                     <span :class="getSandboxStatusClass(sandbox.status)">
@@ -44,8 +44,20 @@
                         ]">{{ sandbox.name || sandbox.id }}</span>
                     </div>
 
+                    <!-- SSH host -->
+                    <div v-if="isSsh(sandbox)" class="flex justify-between">
+                        <span :class="[
+                            'text-sm font-medium',
+                            isDark ? 'text-gray-300' : 'text-gray-700'
+                        ]">{{ t('hv_backend') }}:</span>
+                        <span :class="[
+                            'text-sm',
+                            isDark ? 'text-gray-400' : 'text-gray-600'
+                        ]">SSH · {{ sandbox.metadata?.last_check?.ok ? t('hv_ssh_status_ok') : (sandbox.metadata?.last_check ? t('hv_ssh_status_failed') : t('hv_ssh_status_unchecked')) }}</span>
+                    </div>
+
                     <!-- Ports -->
-                    <div class="flex justify-between">
+                    <div v-if="!isSsh(sandbox)" class="flex justify-between">
                         <span :class="[
                             'text-sm font-medium',
                             isDark ? 'text-gray-300' : 'text-gray-700'
@@ -88,7 +100,7 @@
             ]">
                 <div class="flex items-center justify-center space-x-2">
                     <!-- Start/Stop buttons -->
-                    <button v-if="sandbox.status === 'stopped'" @click="$emit('start', sandbox.id)" :disabled="loading"
+                    <button v-if="sandbox.status === 'stopped' && !isSsh(sandbox)" @click="$emit('start', sandbox.id)" :disabled="loading"
                         :class="[
                             'p-2 rounded-lg transition-all duration-200 hover:scale-110',
                             'disabled:opacity-50 disabled:cursor-not-allowed',
@@ -103,7 +115,7 @@
                         </svg>
                     </button>
 
-                    <button v-if="sandbox.status === 'running'" @click="$emit('stop', sandbox.id)" :disabled="loading"
+                    <button v-if="sandbox.status === 'running' && !isSsh(sandbox)" @click="$emit('stop', sandbox.id)" :disabled="loading"
                         :class="[
                             'p-2 rounded-lg transition-all duration-200 hover:scale-110',
                             'disabled:opacity-50 disabled:cursor-not-allowed',
@@ -146,7 +158,7 @@
                         </svg>
                     </button>
 
-                    <button @click="$emit('reset', sandbox.id)" :disabled="loading" :class="[
+                    <button v-if="!isSsh(sandbox)" @click="$emit('reset', sandbox.id)" :disabled="loading" :class="[
                         'p-2 rounded-lg transition-all duration-200 hover:scale-110',
                         'disabled:opacity-50 disabled:cursor-not-allowed',
                         isDark
@@ -160,7 +172,7 @@
                         </svg>
                     </button>
 
-                    <button @click="$emit('destroy', sandbox.id)" :disabled="loading" :class="[
+                    <button v-if="!isSsh(sandbox)" @click="$emit('destroy', sandbox.id)" :disabled="loading" :class="[
                         'p-2 rounded-lg transition-all duration-200 hover:scale-110',
                         'disabled:opacity-50 disabled:cursor-not-allowed',
                         isDark
@@ -201,7 +213,7 @@
             'text-lg mb-8',
             isDark ? 'text-gray-400' : 'text-gray-600'
         ]">{{ t('hv_create_first_sandbox') }}</p>
-        <button @click="$emit('createSandbox')" :class="[
+        <button v-if="canCreate" @click="$emit('createSandbox')" :class="[
             'px-8 py-4 rounded-xl font-semibold transition-all duration-200 transform',
             'focus:outline-none focus:ring-2 focus:ring-offset-2',
             'hover:scale-105 active:scale-95',
@@ -237,8 +249,15 @@ const props = defineProps({
     loading: {
         type: Boolean,
         default: false
+    },
+    canCreate: {
+        type: Boolean,
+        default: true
     }
 });
+
+// SSH hosts are machines, not containers: no start/stop/reset/destroy here.
+const isSsh = (sandbox) => (sandbox.metadata?.backend || sandbox.type) === 'ssh';
 
 const emit = defineEmits([
     'start',

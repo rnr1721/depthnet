@@ -143,7 +143,7 @@
                                 </span>
                             </button>
 
-                            <button @click="showCreateModal = true" :class="[
+                            <button v-if="dockerEnabled" @click="showCreateModal = true" :class="[
                                 'px-6 py-3 rounded-xl font-semibold transition-all duration-200 transform',
                                 'focus:outline-none focus:ring-2 focus:ring-offset-2',
                                 'hover:scale-105 active:scale-95',
@@ -160,7 +160,7 @@
                                 </span>
                             </button>
 
-                            <button @click="cleanupAll" :disabled="loading" :class="[
+                            <button v-if="dockerEnabled" @click="cleanupAll" :disabled="loading" :class="[
                                 'px-4 py-3 rounded-xl font-semibold transition-all duration-200',
                                 'focus:outline-none focus:ring-2 focus:ring-offset-2',
                                 loading ? 'cursor-not-allowed opacity-50' : 'hover:scale-105 active:scale-95',
@@ -181,8 +181,12 @@
                     </div>
                 </div>
 
+                <!-- Backends: what each one is, security notes, SSH hosts -->
+                <SandboxBackends :isDark="isDark" @changed="refreshSandboxes" @notify="showNotification"
+                    @loaded="onBackendsLoaded" />
+
                 <!-- Sandbox Grid Component -->
-                <SandboxGrid :sandboxes="sandboxes" :isDark="isDark" :loading="loading" @start="startSandbox"
+                <SandboxGrid :sandboxes="sandboxes" :isDark="isDark" :loading="loading" :canCreate="dockerEnabled" @start="startSandbox"
                     @stop="stopSandbox" @executeCommand="executeCommand" @executeCode="executeCode"
                     @reset="resetSandbox" @destroy="destroySandbox" @createSandbox="showCreateModal = true" />
 
@@ -244,6 +248,7 @@ import CommandModal from '@/Components/Admin/Sandboxes/CommandModal.vue';
 import CodeModal from '@/Components/Admin/Sandboxes/CodeModal.vue';
 import OperationsConsole from '@/Components/Admin/Sandboxes/OperationsConsole.vue';
 import SandboxGrid from '@/Components/Admin/Sandboxes/SandboxGrid.vue';
+import SandboxBackends from '@/Components/Admin/Sandboxes/SandboxBackends.vue';
 
 const props = defineProps({
     initialSandboxes: {
@@ -285,6 +290,12 @@ const stats = ref({ ...props.stats });
 const operations = ref([...props.recentOperations]);
 
 const operationsConsole = ref(null);
+
+// Docker-only actions (create from template, cleanup) show only when Docker is on.
+const dockerEnabled = ref(true);
+const onBackendsLoaded = (list) => {
+    dockerEnabled.value = list.some(b => b.key === 'docker' && b.enabled);
+};
 const refreshInterval = ref(null);
 const isAutoRefreshEnabled = ref(true);
 

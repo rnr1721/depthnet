@@ -364,16 +364,20 @@ const executeCommand = async () => {
     form.value.errors = {};
 
     try {
-        const response = await axios.post(`/admin/sandboxes/${props.sandboxId}/execute-command`, {
+        const response = await axios.post(`/admin/sandboxes/${encodeURIComponent(props.sandboxId)}/execute-command`, {
             command: form.value.command,
             user: form.value.user,
             timeout: form.value.timeout
         });
 
         if (response.data.success) {
+            const data = response.data.data;
             const result = {
                 command: form.value.command,
-                ...response.data.data,
+                ...data,
+                // The API answers in snake_case and seconds; the template reads these.
+                exitCode: data.exit_code,
+                executionTime: Math.round((data.execution_time || 0) * 1000),
                 timestamp: new Date()
             };
 

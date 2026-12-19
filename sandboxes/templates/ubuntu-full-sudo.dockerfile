@@ -170,8 +170,9 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | HOME=/root sh -s
     && chown -R ${HOST_UID}:${HOST_GID} /opt/rust /opt/cargo
 
 # Pre-installed LSP servers (for speed), system-wide
-# HOME=/root: caches must not land (root-owned) in the sandbox user's home
-RUN HOME=/root npm install -g --prefix /usr/local intelephense typescript typescript-language-server pyright \
+# HOME=/root: caches must not land (root-owned) in the sandbox user's home.
+# Retries: a single ECONNRESET from the registry used to fail the whole build.
+RUN HOME=/root npm install -g --prefix /usr/local --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 intelephense typescript typescript-language-server pyright \
     && HOME=/root GOPATH=/tmp/gopath GOBIN=/usr/local/bin go install golang.org/x/tools/gopls@latest \
     && rm -rf /tmp/gopath /root/.npm /root/.cache \
     && echo 'LSP servers: intelephense (PHP), typescript-language-server (JS/TS), pyright (Python), gopls (Go), rust-analyzer (Rust)'

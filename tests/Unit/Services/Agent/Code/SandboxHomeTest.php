@@ -72,7 +72,23 @@ class SandboxHomeTest extends TestCase
 
         $lsp->start('ssh:laptop', 'ada', 3);
 
-        $this->assertStringContainsString("'/home/ada/.local/bin/lsp-runner'", $this->commands[0]);
+        $this->assertStringContainsString("'/home/ada/.local/bin/lsp-runner'", implode("\n", $this->commands));
         $this->assertStringNotContainsString('/home/sandbox-user', implode("\n", $this->commands));
+    }
+
+    public function test_lsp_runner_on_path_wins_over_the_home_copy(): void
+    {
+        $m = Mockery::mock(SandboxManagerInterface::class);
+        $m->shouldReceive('getHomeDirectory')->andReturn('/home/sandbox-user');
+        $m->shouldReceive('executeCommand')->andReturnUsing(function ($id, $cmd) {
+            $this->commands[] = $cmd;
+            $out = str_starts_with($cmd, 'command -v lsp-runner') ? '/usr/local/bin/lsp-runner' : 'ok';
+            return new ExecutionResult(output: $out, error: '', exitCode: 0, executionTime: 0.0);
+        });
+
+        (new LspService($m, $this->app->make('log')))->start('box', 'sandbox-user', 3);
+
+        $this->assertStringContainsString("'/usr/local/bin/lsp-runner'", implode("\n", $this->commands));
+        $this->assertStringNotContainsString('.local/bin/lsp-runner', implode("\n", $this->commands));
     }
 }

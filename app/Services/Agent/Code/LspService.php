@@ -15,8 +15,8 @@ use Psr\Log\LoggerInterface;
  * It provides methods to start/stop the LSP server, check its status, and perform code intelligence operations like
  * finding references, definitions, hover info, symbols, and diagnostics.
  *
- * The service relies on a command-line LSP runner that must be present in the sandbox at ~/.local/bin/lsp-runner
- * (the sandbox home is asked from the sandbox backend, not assumed).
+ * The service relies on a command-line LSP runner in the sandbox: `lsp-runner` on PATH (templates put it in
+ * /usr/local/bin), or ~/.local/bin/lsp-runner under the home the sandbox backend reports.
  * This runner is expected to handle commands for starting/stopping the server and processing LSP requests via stdin.
  */
 class LspService implements LspServiceInterface
@@ -38,7 +38,7 @@ class LspService implements LspServiceInterface
 
         $check = trim($this->exec($sandboxId, "test -x " . $this->runner($sandboxId) . " && echo ok || echo missing", $user, 3));
         if ($check !== 'ok') {
-            return new LspStartResult(false, 'LSP runner not found in sandbox. Add lsp-runner to Dockerfile.');
+            return new LspStartResult(false, 'LSP runner not found in sandbox (neither lsp-runner on PATH nor ~/.local/bin/lsp-runner). Rebuild the sandbox image and reset the sandbox.');
         }
 
         $output = trim($this->exec(
@@ -269,9 +269,23 @@ class LspService implements LspServiceInterface
         }
     }
 
+    /** @var array<string, string> resolved runner per sandbox */
+    private array $runners = [];
+
+    /**
+     * lsp-runner on PATH (templates install it system-wide, outside the home
+     * that the sandbox bind mount hides), else the legacy ~/.local/bin copy.
+     */
     private function runner(string $sandboxId): string
     {
-        return escapeshellarg($this->home($sandboxId) . '/' . self::RUNNER_RELATIVE);
+        if (!isset($this->runners[$sandboxId])) {
+            $legacy = $this->home($sandboxId) . '/' . self::RUNNER_RELATIVE;
+            $found  = trim($this->exec($sandboxId, 'command -v lsp-runner 2>/dev/null', 'sandbox-user', 3));
+
+            $this->runners[$sandboxId] = $found !== '' && str_starts_with($found, '/') ? $found : $legacy;
+        }
+
+        return escapeshellarg($this->runners[$sandboxId]);
     }
 
     /**

@@ -1,6 +1,6 @@
 ---
 name: browser
-description: Using the persistent web browser — finding information, navigating sites, filling forms and logging in, reading page content. Use when a task needs the live web: searching, reading pages, or acting on a website.
+description: "Using the persistent web browser — finding information, navigating sites, filling forms and logging in, reading page content. Use when a task needs the live web: searching, reading pages, or acting on a website."
 metadata:
   depthnet-tools: "browser"
 ---

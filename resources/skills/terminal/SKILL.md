@@ -1,6 +1,6 @@
 ---
 name: terminal
-description: Using the persistent shell in the sandbox — running commands, handling long-running and interactive programs, sending keys, and watching the screen. Use when a task needs a shell: installing software, running scripts or servers, system work, or any command-line tool.
+description: "Using the persistent shell in the sandbox — running commands, handling long-running and interactive programs, sending keys, and watching the screen. Use when a task needs a shell: installing software, running scripts or servers, system work, or any command-line tool."
 metadata:
   depthnet-tools: "terminal"
 ---

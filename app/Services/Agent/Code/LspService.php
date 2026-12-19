@@ -100,27 +100,87 @@ class LspService implements LspServiceInterface
     // ── Code Intelligence (position-based via symbol lookup) ──────────
 
     /**
-     * Find line/col for a named symbol in a file via documentSymbol.
-     * Returns null if the symbol is not found.
+     * Find line/col of a named symbol in a file.
      *
-     * @param string $sandboxId
-     * @param string $file
-     * @param string $symbol
-     * @param string $user
-     * @param integer $timeout
-     * @return array|null
+     * documentSymbol gives where the declaration starts, which for most servers
+     * (pyright among them) is the `def`/`class` keyword, not the name, and a
+     * position request on a keyword answers nothing. So the column is moved
+     * onto the name itself. A symbol the file only uses (an import, a call)
+     * isn't among its documentSymbols at all; then its first whole-word
+     * occurrence in the file is used, which is enough to ask the server for
+     * the definition, references or hover.
+     *
+     * @return array{line:int,character:int}|null
      */
     private function findSymbolPosition(string $sandboxId, string $file, string $symbol, string $user, int $timeout): ?array
     {
-        $symbols = $this->symbols($sandboxId, $file, $user, $timeout);
+        foreach ($this->symbols($sandboxId, $file, $user, $timeout) as $loc) {
+            if ($loc->context !== $symbol) {
+                continue;
+            }
 
-        foreach ($symbols as $loc) {
-            if ($loc->context === $symbol) {
-                return ['line' => $loc->line, 'character' => $loc->col];
+            $path = $loc->file !== '' ? $loc->file : $file;
+            $text = $this->lineText($sandboxId, $path, $loc->line, $user, $timeout);
+            $col  = $text !== null ? self::wordColumn($text, $symbol, $loc->col) : null;
+
+            return ['line' => $loc->line, 'character' => $col ?? $loc->col];
+        }
+
+        $hit = $this->exec(
+            $sandboxId,
+            'grep -n -m1 -w -F -- ' . escapeshellarg($symbol) . ' ' . escapeshellarg($file) . ' 2>/dev/null',
+            $user,
+            $timeout
+        );
+
+        if (preg_match('/^(\d+):(.*)$/s', $hit, $m)) {
+            $col = self::wordColumn($m[2], $symbol, 1);
+            if ($col !== null) {
+                return ['line' => (int) $m[1], 'character' => $col];
             }
         }
 
         return null;
+    }
+
+    /**
+     * One line of a file, indentation intact (exec() trims the output, so the
+     * line is prefixed with a marker first).
+     */
+    private function lineText(string $sandboxId, string $file, int $line, string $user, int $timeout): ?string
+    {
+        if ($line < 1) {
+            return null;
+        }
+
+        $out = $this->exec(
+            $sandboxId,
+            "sed -n '{$line}p' " . escapeshellarg($file) . " 2>/dev/null | sed 's/^/|/'",
+            $user,
+            $timeout
+        );
+
+        return str_starts_with($out, '|') ? substr($out, 1) : null;
+    }
+
+    /**
+     * 1-based column of $word as a whole identifier in $text, at or after
+     * $fromCol (1-based). Counted in characters, not bytes.
+     */
+    public static function wordColumn(string $text, string $word, int $fromCol = 1): ?int
+    {
+        if ($word === '') {
+            return null;
+        }
+
+        $offset  = strlen(mb_substr($text, 0, max(0, $fromCol - 1)));
+        $pattern = '/(?<![\p{L}\p{N}_$])' . preg_quote($word, '/') . '(?![\p{L}\p{N}_])/u';
+
+        if (!preg_match($pattern, $text, $m, PREG_OFFSET_CAPTURE, $offset)) {
+            return null;
+        }
+
+        return mb_strlen(substr($text, 0, $m[0][1])) + 1;
     }
 
     /**

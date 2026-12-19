@@ -555,7 +555,9 @@ class CodePlugin implements CommandPluginInterface
 
         $lines = ["Symbols in {$path}:"];
         foreach ($locations as $i => $loc) {
-            $lines[] = "  [{$i}] {$loc->position()}";
+            $lines[] = $loc->context !== ''
+                ? "  [{$i}] {$loc->context} — {$loc->position()}"
+                : "  [{$i}] {$loc->position()}";
         }
 
         return implode("\n", $lines);

@@ -6,6 +6,8 @@ namespace App\Services\Sandbox;
 
 use App\Contracts\Sandbox\SandboxBackendInterface;
 use App\Services\Sandbox\DTO\SandboxBackendInfo;
+use App\Services\Sandbox\Support\EnvironmentProbe;
+use App\Services\Sandbox\Support\LocalTreeCopy;
 use App\Contracts\Sandbox\{
     SandboxManagerInterface
 };
@@ -28,6 +30,8 @@ use Psr\Log\LoggerInterface;
  */
 class DockerSandboxManager implements SandboxBackendInterface
 {
+    use LocalTreeCopy;
+
     use SandboxLoggerTrait;
 
     public function __construct(
@@ -985,33 +989,12 @@ class DockerSandboxManager implements SandboxBackendInterface
      */
     public function probe(string $sandboxId): array
     {
-        // Read-only. Every line is key=value; anything missing stays ''.
-        $script = <<<'SH'
-. /etc/os-release 2>/dev/null; echo "os=${PRETTY_NAME:-}"
-echo "python=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null)"
-if command -v pip3 >/dev/null 2>&1; then echo pip=pip3; elif python3 -m pip --version >/dev/null 2>&1; then echo pip=module; else echo pip=none; fi
-echo "node=$(node --version 2>/dev/null)"
-if sudo -n true >/dev/null 2>&1; then echo sudo=1; else echo sudo=0; fi
-echo "venv=${VIRTUAL_ENV:-}"
-if [ -n "${VIRTUAL_ENV:-}" ]; then if [ -w "$VIRTUAL_ENV" ]; then echo venv_writable=1; else echo venv_writable=0; fi; fi
-if grep -qs ' /tmp .*noexec' /proc/mounts; then echo tmp_noexec=1; else echo tmp_noexec=0; fi
-echo "mem_limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null)"
-echo "home=$HOME"
-if [ -f "$HOME/.bashrc" ]; then echo bashrc=1; else echo bashrc=0; fi
-SH;
-
-        $result = $this->executeCommand($sandboxId, $script, 'sandbox-user', 20);
+        $result = $this->executeCommand($sandboxId, EnvironmentProbe::script(), 'sandbox-user', 20);
         if ($result->exitCode !== 0 && trim($result->output) === '') {
             throw new SandboxException('Probe failed: ' . trim($result->error), 0, null, $sandboxId);
         }
 
-        $out = [];
-        foreach (preg_split('/\R/', $result->output) ?: [] as $line) {
-            if (preg_match('/^([a-z_]+)=(.*)$/', trim($line), $m)) {
-                $out[$m[1]] = trim($m[2]);
-            }
-        }
-        return $out;
+        return EnvironmentProbe::parse($result->output);
     }
 
     /**
@@ -1042,55 +1025,6 @@ SH;
         }
 
         return $home . '/' . $rel;
-    }
-
-    /** Recursive copy: regular files and dirs only; symlinks and excluded names skipped. */
-    private function copyTree(string $from, string $to, array $exclude): void
-    {
-        if (!@mkdir($to, 0755, true) && !is_dir($to)) {
-            throw new SandboxException("Cannot create {$to}");
-        }
-
-        foreach (scandir($from) ?: [] as $entry) {
-            if ($entry === '.' || $entry === '..' || isset($exclude[$entry])) {
-                continue;
-            }
-            $src = "{$from}/{$entry}";
-            $dst = "{$to}/{$entry}";
-
-            if (is_link($src)) {
-                continue;
-            }
-            if (is_dir($src)) {
-                $this->copyTree($src, $dst, $exclude);
-                continue;
-            }
-            if (!is_file($src)) {
-                continue;
-            }
-            if (!@copy($src, $dst)) {
-                throw new SandboxException("Cannot copy {$src}");
-            }
-            @chmod($dst, is_executable($src) ? 0755 : 0644);
-        }
-    }
-
-    /** rm -rf without following symlinks. Silent if the path does not exist. */
-    private function removeTree(string $path): void
-    {
-        if (is_link($path) || is_file($path)) {
-            @unlink($path);
-            return;
-        }
-        if (!is_dir($path)) {
-            return;
-        }
-        foreach (scandir($path) ?: [] as $entry) {
-            if ($entry !== '.' && $entry !== '..') {
-                $this->removeTree("{$path}/{$entry}");
-            }
-        }
-        @rmdir($path);
     }
 
     /**

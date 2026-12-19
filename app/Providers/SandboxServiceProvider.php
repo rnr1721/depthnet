@@ -12,6 +12,7 @@ use App\Services\Sandbox\ErrorHandlers\JavaScriptErrorHandler;
 use App\Services\Sandbox\ErrorHandlers\PHPErrorHandler;
 use App\Services\Sandbox\ErrorHandlers\PythonErrorHandler;
 use App\Services\Sandbox\SandboxBackendRegistry;
+use App\Services\Sandbox\SshSandboxManager;
 use App\Services\Sandbox\SandboxManagerRouter;
 use App\Services\Sandbox\SandboxOperationService;
 use App\Services\Sandbox\SandboxService;
@@ -35,7 +36,7 @@ class SandboxServiceProvider extends ServiceProvider
         // Backends are listed here; the router behind SandboxManagerInterface
         // sends each call to the backend that owns the sandbox id.
         $this->app->bind(SandboxBackendRegistry::class, fn ($app) => new SandboxBackendRegistry(
-            [$app->make(DockerSandboxManager::class)],
+            [$app->make(DockerSandboxManager::class), $app->make(SshSandboxManager::class)],
             (string) config('sandbox.default_backend', 'docker'),
         ));
         $this->app->bind(SandboxManagerInterface::class, SandboxManagerRouter::class);

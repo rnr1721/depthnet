@@ -1,13 +1,5 @@
 <?php
 
-$isSandboxEnvironment = (function () {
-    $profiles = env('COMPOSE_PROFILES');
-    return $profiles && (
-        str_contains($profiles, 'sandbox') ||
-        str_contains($profiles, 'full')
-    );
-})();
-
 return [
 
     'cycle_lock_ttl' => (int) env('AGENT_CYCLE_LOCK_TTL', 900),

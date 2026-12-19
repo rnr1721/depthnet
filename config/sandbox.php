@@ -1,10 +1,33 @@
 <?php
 
+$composeProfiles = (string) env('COMPOSE_PROFILES', '');
+$dockerProfile   = str_contains($composeProfiles, 'sandbox') || str_contains($composeProfiles, 'full');
+
 return [
 
-    'enabled' => env('COMPOSE_PROFILES') &&
-                        (str_contains(env('COMPOSE_PROFILES'), 'sandbox') ||
-                         str_contains(env('COMPOSE_PROFILES'), 'full')),
+    /*
+    | Sandbox backends. Docker is the built-in one; others plug in beside it.
+    | SANDBOX_DOCKER_ENABLED overrides the old detection by compose profile.
+    */
+    'default_backend' => env('SANDBOX_DEFAULT_BACKEND', 'docker'),
+
+    'backends' => [
+        'docker' => [
+            'enabled' => (bool) env('SANDBOX_DOCKER_ENABLED', $dockerProfile),
+            // Descriptive only (security notes in the UI); the manager script
+            // reads the same variables itself.
+            'security' => [
+                'mode'          => env('SANDBOX_SECURITY_MODE', 'permissive'),
+                'privileged'    => (bool) env('SANDBOX_ENABLE_PRIVILEGED', false),
+                'sys_admin'     => (bool) env('SANDBOX_ENABLE_SYS_ADMIN', false),
+                'drop_caps'     => (bool) env('SANDBOX_DROP_CAPS', false),
+                'readonly_root' => (bool) env('SANDBOX_READONLY_ROOT', false),
+            ],
+        ],
+    ],
+
+    // Sandboxes are available when at least one backend is enabled.
+    'enabled' => (bool) env('SANDBOX_DOCKER_ENABLED', $dockerProfile),
 
     /**
      * Sandbox container configuration

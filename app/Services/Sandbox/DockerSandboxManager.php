@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Sandbox;
 
+use App\Contracts\Sandbox\SandboxBackendInterface;
+use App\Services\Sandbox\DTO\SandboxBackendInfo;
 use App\Contracts\Sandbox\{
     SandboxManagerInterface
 };
@@ -24,7 +26,7 @@ use Psr\Log\LoggerInterface;
  * Manages Docker containers through a dedicated sandbox-manager container
  * that has access to the Docker daemon via socket mount.
  */
-class DockerSandboxManager implements SandboxManagerInterface
+class DockerSandboxManager implements SandboxBackendInterface
 {
     use SandboxLoggerTrait;
 
@@ -845,6 +847,67 @@ class DockerSandboxManager implements SandboxManagerInterface
     /**
      * @inheritDoc
      */
+    // ── Backend identity ─────────────────────────────────────────────────────
+
+    public function key(): string
+    {
+        return 'docker';
+    }
+
+    public function isEnabled(): bool
+    {
+        return (bool) $this->config->get('sandbox.backends.docker.enabled', false);
+    }
+
+    /**
+     * Docker names and ids never contain ':' — ids with a "key:" prefix belong
+     * to other backends.
+     */
+    public function ownsSandbox(string $sandboxId): bool
+    {
+        return !str_contains($sandboxId, ':');
+    }
+
+    public function info(): SandboxBackendInfo
+    {
+        $sec = (array) $this->config->get('sandbox.backends.docker.security', []);
+
+        $watch = [
+            'Every sandbox shares the host kernel: a kernel exploit escapes the container.',
+            'Sandboxes join the DepthNet docker network: services on it are reachable from inside.',
+        ];
+        if (!empty($sec['privileged'])) {
+            $watch[] = 'SANDBOX_ENABLE_PRIVILEGED is on: a privileged container is close to root on the host.';
+        }
+        if (!empty($sec['sys_admin'])) {
+            $watch[] = 'SANDBOX_ENABLE_SYS_ADMIN is on: CAP_SYS_ADMIN allows mounts and many escapes.';
+        }
+        if (($sec['mode'] ?? 'permissive') === 'permissive') {
+            $watch[] = 'SANDBOX_SECURITY_MODE=permissive: fine for one trusted owner, tighten it for shared installs.';
+        }
+
+        return new SandboxBackendInfo(
+            key: 'docker',
+            name: 'Docker container',
+            description: 'A container on the DepthNet host, created from a template (sandboxes/templates). '
+                . 'The default: disposable, resettable, nothing to prepare.',
+            isolation: SandboxBackendInfo::ISOLATION_CONTAINER,
+            securityNotes: [
+                'pros'  => [
+                    'Separated from DepthNet files, keys and database.',
+                    'Reset or destroy at any time; templates make it reproducible.',
+                    'Memory and CPU limits per sandbox.',
+                ],
+                'cons'  => [
+                    'Runs on the same machine as DepthNet.',
+                    'Needs Docker and the sandbox-manager container.',
+                ],
+                'watch' => $watch,
+            ],
+            requirements: ['required' => [], 'recommended' => []],
+        );
+    }
+
     public function getHomeDirectory(string $sandboxId): string
     {
         return self::SANDBOX_HOME;

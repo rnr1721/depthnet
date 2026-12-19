@@ -286,11 +286,18 @@ class SandboxService implements SandboxServiceInterface
             // Ignore
         }
 
+        try {
+            $home = $this->sandboxManager->getHomeDirectory($sandboxId);
+        } catch (SandboxException $e) {
+            $home = '/home/sandbox-user';
+        }
+
         return new SandboxEnvironment(
             sandboxId: $sandboxId,
             languages: $languages,
             installedPackages: $installedPackages,
-            systemInfo: $systemInfo
+            systemInfo: $systemInfo,
+            workingDirectory: $home
         );
     }
 

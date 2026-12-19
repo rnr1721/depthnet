@@ -26,6 +26,7 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
     private const META_ROOT      = 'workspace_root';
 
     /** Default home directory inside the sandbox container. */
+    /** Fallback when no sandbox is assigned; otherwise the backend says where home is. */
     public const SANDBOX_HOME = '/home/sandbox-user';
 
     /** Soft cap on the rendered tree size (characters). */
@@ -72,7 +73,7 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
             return $this->normalizePath($preset, $defaultRoot);
         }
 
-        return self::SANDBOX_HOME;
+        return $this->home($this->getSandboxId($preset));
     }
 
     public function setWorkspaceRoot(AiPreset $preset, string $path): void
@@ -96,9 +97,9 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
 
         // Expand "~/" and bare "~"
         if (str_starts_with($path, '~/')) {
-            $path = self::SANDBOX_HOME . '/' . substr($path, 2);
+            $path = $this->home($sandboxId) . '/' . substr($path, 2);
         } elseif ($path === '~') {
-            $path = self::SANDBOX_HOME;
+            $path = $this->home($sandboxId);
         }
 
         // realpath -m (GNU) → realpath (POSIX) → readlink -f → original
@@ -139,12 +140,12 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
             return $gitName;
         }
 
-        if ($root === self::SANDBOX_HOME) {
+        if ($root === $this->home($sandboxId)) {
             return '~';
         }
 
-        if (str_starts_with($root, self::SANDBOX_HOME . '/')) {
-            return '~/' . substr($root, strlen(self::SANDBOX_HOME) + 1);
+        if (str_starts_with($root, $this->home($sandboxId) . '/')) {
+            return '~/' . substr($root, strlen($this->home($sandboxId)) + 1);
         }
 
         return basename($root) ?: $root;
@@ -170,13 +171,13 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
     {
         $sandboxId = $this->getSandboxId($preset);
         if ($sandboxId === null) {
-            return new WorkspaceRootDetection(self::SANDBOX_HOME, 'fallback', '~');
+            return new WorkspaceRootDetection($this->home($sandboxId), 'fallback', '~');
         }
 
         // 1. Git root
         $gitRoot = $this->exec(
             $sandboxId,
-            'cd ' . escapeshellarg(self::SANDBOX_HOME)
+            'cd ' . escapeshellarg($this->home($sandboxId))
             . ' && git rev-parse --show-toplevel 2>/dev/null || echo ""',
             3
         );
@@ -190,7 +191,7 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
 
         // 2. Markers in the home directory
         foreach ($markers as $marker) {
-            $full = self::SANDBOX_HOME . '/' . $marker;
+            $full = $this->home($sandboxId) . '/' . $marker;
             $exists = $this->exec(
                 $sandboxId,
                 'test -f ' . escapeshellarg($full) . ' && echo yes || echo no',
@@ -199,9 +200,9 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
 
             if ($exists === 'yes') {
                 return new WorkspaceRootDetection(
-                    self::SANDBOX_HOME,
+                    $this->home($sandboxId),
                     "marker:{$marker}",
-                    $this->getRootLabel($preset, self::SANDBOX_HOME)
+                    $this->getRootLabel($preset, $this->home($sandboxId))
                 );
             }
         }
@@ -214,7 +215,7 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
         }
 
         // 4. Fallback
-        return new WorkspaceRootDetection(self::SANDBOX_HOME, 'fallback', '~');
+        return new WorkspaceRootDetection($this->home($sandboxId), 'fallback', '~');
     }
 
     /**
@@ -234,7 +235,7 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
 
         $result = $this->exec(
             $sandboxId,
-            'find ' . escapeshellarg(self::SANDBOX_HOME)
+            'find ' . escapeshellarg($this->home($sandboxId))
             . ' -maxdepth ' . self::DEEP_SCAN_MAX_DEPTH
             . ' -type f \( ' . $pattern . ' \) 2>/dev/null '
             . '| head -1 | xargs -r dirname 2>/dev/null || echo ""',
@@ -616,6 +617,20 @@ class WorkspaceTopologyService implements WorkspaceTopologyServiceInterface
                 'error'      => $e->getMessage(),
             ]);
             return '';
+        }
+    }
+
+    /** Home directory of the sandbox, as its backend reports it. */
+    private function home(?string $sandboxId): string
+    {
+        if ($sandboxId === null) {
+            return self::SANDBOX_HOME;
+        }
+
+        try {
+            return rtrim($this->sandboxManager->getHomeDirectory($sandboxId), '/') ?: self::SANDBOX_HOME;
+        } catch (\Throwable) {
+            return self::SANDBOX_HOME;
         }
     }
 

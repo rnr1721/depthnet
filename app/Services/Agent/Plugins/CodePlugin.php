@@ -14,6 +14,7 @@ use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
 use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
 use App\Contracts\Sandbox\SandboxManagerInterface;
+use App\Services\Agent\Code\DTO\LspLocation;
 use App\Services\Agent\Plugins\Support\CommandHint;
 use Psr\Log\LoggerInterface;
 
@@ -299,7 +300,7 @@ class CodePlugin implements CommandPluginInterface
     public function tree(string $content, PluginExecutionContext $context): string
     {
         return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
-            $path  = $this->normalizePath($content, $context) ?: '.';
+            $path  = $this->normalizePath($content ?: '.', $context);
             $depth = (int) $context->get('max_tree_depth', 4);
 
             return "[Tree: {$path}]\n" . $this->codeService->tree($sandboxId, $user, $path, $depth);
@@ -396,9 +397,9 @@ class CodePlugin implements CommandPluginInterface
                 return 'Error: search query required.';
             }
 
-            $searchPath = '.';
+            $searchPath = $this->normalizePath('.', $context);
             if ($modifier && str_starts_with($modifier, 'path:')) {
-                $searchPath = $this->normalizePath(trim(substr($modifier, 5)), $context) ?: '.';
+                $searchPath = $this->normalizePath(trim(substr($modifier, 5)) ?: '.', $context);
             }
 
             if ($this->codeService->pathType($sandboxId, $user, $searchPath) === 'NO') {
@@ -546,8 +547,15 @@ class CodePlugin implements CommandPluginInterface
             return $lspError;
         }
 
-        $path      = $this->normalizePath($content, $context) ?: '.';
+        $path      = $this->normalizePath($content ?: '.', $context);
         $locations = $this->lspService->symbols($sandboxId, $path, $this->sandboxUser($context), 10);
+
+        if (empty($locations)) {
+            return "No symbols found in {$path}.";
+        }
+
+        // A function's parameters and locals are noise in an outline.
+        $locations = array_values(array_filter($locations, fn (LspLocation $l) => !$l->isLocal()));
 
         if (empty($locations)) {
             return "No symbols found in {$path}.";
@@ -555,8 +563,11 @@ class CodePlugin implements CommandPluginInterface
 
         $lines = ["Symbols in {$path}:"];
         foreach ($locations as $i => $loc) {
+            $kind = $loc->kindName();
+            $name = $loc->context . ($kind !== '' ? " ({$kind})" : '');
+
             $lines[] = $loc->context !== ''
-                ? "  [{$i}] {$loc->context} — {$loc->position()}"
+                ? "  [{$i}] {$name} — {$loc->position()}"
                 : "  [{$i}] {$loc->position()}";
         }
 
@@ -608,11 +619,21 @@ class CodePlugin implements CommandPluginInterface
     {
         $user = $this->sandboxUser($context);
 
-        if ($this->lspService->isRunning($sandboxId, $user, 5)) {
-            return null;
+        $root    = rtrim($this->workspaceRoot($context), '/') ?: '/';
+        $running = $this->lspService->runningRoot($sandboxId, $user, 5);
+
+        if ($running !== null) {
+            // '' — a runner too old to say; keep it rather than restart each call.
+            if ($running === '' || rtrim($running, '/') === $root) {
+                return null;
+            }
+
+            // The workspace root moved (projectmap root): the server indexes
+            // one project, so start it over on the new one.
+            $this->lspService->stop($sandboxId, $user, 5);
         }
 
-        $result = $this->lspService->start($sandboxId, $user, 10, $this->workspaceRoot($context));
+        $result = $this->lspService->start($sandboxId, $user, 10, $root);
 
         if ($result->success) {
             $this->pluginMetadata->set($context->preset, 'code', 'lsp_language', $result->language);
@@ -943,8 +964,16 @@ class CodePlugin implements CommandPluginInterface
             $input = trim(preg_replace('/^[a-zA-Z_]+:\s+/', '', $input));
         }
 
-        if ($input === '' || $input === '.') {
+        if ($input === '') {
             return $input;
+        }
+
+        // "." is the workspace root, the same place relative paths resolve
+        // from, so `tree .` and `symbols calculator.py` agree on where they are.
+        if ($input === '.') {
+            $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
+
+            return is_string($root) && $root !== '' ? $this->normalizeAbsolutePath($root) : $input;
         }
 
         // 2. Expand ~

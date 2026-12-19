@@ -43,7 +43,8 @@ class LspService implements LspServiceInterface
 
         $output = trim($this->exec(
             $sandboxId,
-            "cd " . escapeshellarg($workingDir) . " && " . $this->runner($sandboxId) . " start 2>&1",
+            "cd " . escapeshellarg($workingDir) . " && " . $this->runner($sandboxId)
+                . " start --root " . escapeshellarg($workingDir) . " 2>&1",
             $user,
             10
         ));
@@ -86,6 +87,20 @@ class LspService implements LspServiceInterface
         $language = trim($this->exec($sandboxId, "cat /tmp/lsp-language 2>/dev/null || echo unknown", $user, 3));
 
         return new LspStatus(true, $language);
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function runningRoot(string $sandboxId, string $user, int $timeout): ?string
+    {
+        $out = trim($this->exec($sandboxId, $this->runner($sandboxId) . ' status 2>/dev/null', $user, $timeout));
+
+        if (!str_starts_with($out, 'running')) {
+            return null;
+        }
+
+        return preg_match('/root:\s*([^)]+)\)/', $out, $m) && trim($m[1]) !== 'unknown' ? trim($m[1]) : '';
     }
 
     /**
@@ -315,6 +330,8 @@ class LspService implements LspServiceInterface
                 $loc['line'] ?? 0,
                 $loc['col'] ?? 0,
                 $loc['context'] ?? '',
+                (int) ($loc['kind'] ?? 0),
+                (int) ($loc['container_kind'] ?? 0),
             ),
             $result['results']
         );

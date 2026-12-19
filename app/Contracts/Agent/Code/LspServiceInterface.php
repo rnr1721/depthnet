@@ -65,6 +65,12 @@ interface LspServiceInterface
      */
     public function isRunning(string $sandboxId, string $user, int $timeout): bool;
 
+    /**
+     * Project root of the running LSP server: null when it isn't running,
+     * '' when the runner doesn't report one (older lsp-runner).
+     */
+    public function runningRoot(string $sandboxId, string $user, int $timeout): ?string;
+
     // ── Code Intelligence ─────────────────────────────────────────
 
     /**

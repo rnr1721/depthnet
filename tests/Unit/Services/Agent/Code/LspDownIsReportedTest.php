@@ -48,7 +48,7 @@ class LspDownIsReportedTest extends TestCase
     public function test_failed_start_is_reported_instead_of_empty_results(): void
     {
         $lsp = Mockery::mock(LspServiceInterface::class);
-        $lsp->shouldReceive('isRunning')->andReturn(false);
+        $lsp->shouldReceive('runningRoot')->andReturn(null);
         $lsp->shouldReceive('start')->andReturn(new LspStartResult(false, "ERROR: No project detected.\nSupported markers: pyproject.toml, requirements.txt"));
         $lsp->shouldNotReceive('symbols');
         $lsp->shouldNotReceive('diagnostics');

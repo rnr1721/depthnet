@@ -14,6 +14,7 @@ use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
 use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
 use App\Contracts\Sandbox\SandboxManagerInterface;
+use App\Services\Agent\Plugins\Support\CommandHint;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -541,7 +542,9 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->ensureLspRunning($sandboxId, $context);
+        if ($lspError = $this->ensureLspRunning($sandboxId, $context)) {
+            return $lspError;
+        }
 
         $path      = $this->normalizePath($content, $context) ?: '.';
         $locations = $this->lspService->symbols($sandboxId, $path, $this->sandboxUser($context), 10);
@@ -572,7 +575,9 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->ensureLspRunning($sandboxId, $context);
+        if ($lspError = $this->ensureLspRunning($sandboxId, $context)) {
+            return $lspError;
+        }
 
         $path        = $this->normalizePath($content, $context) ?: '.';
         $diagnostics = $this->lspService->diagnostics($sandboxId, $path, $this->sandboxUser($context), 10);
@@ -591,20 +596,34 @@ class CodePlugin implements CommandPluginInterface
 
     /**
      * Auto-start LSP if not running.
+     *
+     * Returns null when the LSP is up, otherwise an error for the agent. A
+     * failed start used to be swallowed, so every query that followed
+     * answered "No symbols found" / "No diagnostics issues found ✅" — an
+     * instrument that is down still reporting a clean result.
      */
-    private function ensureLspRunning(string $sandboxId, PluginExecutionContext $context): void
+    private function ensureLspRunning(string $sandboxId, PluginExecutionContext $context): ?string
     {
         $user = $this->sandboxUser($context);
 
         if ($this->lspService->isRunning($sandboxId, $user, 5)) {
-            return;
+            return null;
         }
 
         $result = $this->lspService->start($sandboxId, $user, 10, $this->workspaceRoot($context));
 
         if ($result->success) {
             $this->pluginMetadata->set($context->preset, 'code', 'lsp_language', $result->language);
+            return null;
         }
+
+        $reason = trim(preg_replace('/\s+/', ' ', (string) $result->message)) ?: 'unknown reason';
+
+        return "Error: LSP is not running, so no symbols/definitions/diagnostics are available — {$reason} "
+            . '(workspace root: ' . $this->workspaceRoot($context) . '). '
+            . 'The LSP needs a project marker in the root (e.g. pyproject.toml or requirements.txt for Python, '
+            . 'package.json, go.mod, composer.json…) and its language server installed. '
+            . 'Plain text search still works: ' . CommandHint::method($context->preset, $this->getName(), 'search', 'text') . '.';
     }
 
     /**
@@ -623,7 +642,9 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->ensureLspRunning($sandboxId, $context);
+        if ($lspError = $this->ensureLspRunning($sandboxId, $context)) {
+            return $lspError;
+        }
 
         [$file, $symbol] = $this->splitModifier($content);
         $file   = $this->normalizePath($file, $context);

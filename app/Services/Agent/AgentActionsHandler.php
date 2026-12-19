@@ -265,6 +265,12 @@ class AgentActionsHandler implements AgentActionsHandlerInterface
             return false;
         }
 
+        // Waiting for a handoff reply: the reply wakes us, self-continuing would
+        // only spin empty "Continue" cycles until it comes.
+        if ($this->agentMessageService->getAwait($preset->getId()) !== null) {
+            return false;
+        }
+
         if ($orchestrated) {
             // Role / validator: bound to task lifecycle state.
             if ($this->agentTaskService->hasActiveTaskForPreset($preset)) {
@@ -710,10 +716,29 @@ class AgentActionsHandler implements AgentActionsHandlerInterface
                 // handoff_message is set by AgentPlugin — either from the tag content
                 // or from the tool_call input. extractAgentVoice() is only a fallback
                 // for tag mode when no explicit message was provided.
-                $message    = $handoff['handoff_message']
+                $message = $handoff['handoff_message']
                     ?? trim((string) $actionsResult->getSystemMessage());
-                $setReplyTo = !$replyToPresetId;
-                $this->agentMessageService->deliver($preset, $targetPreset, $message, true, $setReplyTo);
+                $await   = (bool) ($handoff['await'] ?? false);
+
+                if ($await) {
+                    // The target answers us; we keep owing our own caller (if
+                    // any) and answer it once we have what we waited for.
+                    $this->agentMessageService->deliver($preset, $targetPreset, $message, true, true);
+                    $this->agentMessageService->beginAwait(
+                        $preset,
+                        $targetPreset,
+                        (int) ($handoff['await_timeout'] ?? config('ai.handoff.await_timeout', 600))
+                    );
+                    return;
+                }
+
+                $this->agentMessageService->deliver($preset, $targetPreset, $message, true, !$replyToPresetId);
+                if ($replyToPresetId) {
+                    // Forwarding without waiting: whoever we owed an answer to
+                    // gets it from the new target directly. Before, the reply
+                    // address was dropped and a waiting caller never heard back.
+                    $this->agentMessageService->forwardReplyTo($targetPreset->getId(), $replyToPresetId);
+                }
             } else {
                 $this->logger->warning('Handoff target not found', [
                     'target' => $handoff['target_preset'],

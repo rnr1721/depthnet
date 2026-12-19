@@ -116,6 +116,8 @@ class AgentJobService implements AgentJobServiceInterface
         // A deferred continuation must not outlive a stop, even when there is
         // no lock to release (canStop() false).
         $this->cache->forget(self::DEFER_TOKEN_PREFIX . $presetId);
+        // A stopped agent must not be woken later by a handoff reply.
+        $this->cache->forget(AgentMessageService::AWAIT_PREFIX . $presetId);
 
         if (!$this->canStop($presetId)) {
             $this->logger->info("AgentJobService: Cannot stop preset {$presetId} - not running");
@@ -348,6 +350,12 @@ class AgentJobService implements AgentJobServiceInterface
     {
         if (!$this->chatStatusService->getPresetStatus($presetId)) {
             $this->logger->info("AgentJobService: Not scheduling next cycle — preset {$presetId} inactive");
+            return null;
+        }
+
+        // Awaiting a handoff reply: the reply (or its timeout) restarts the loop.
+        if ($this->cache->has(AgentMessageService::AWAIT_PREFIX . $presetId)) {
+            $this->logger->info("AgentJobService: Not scheduling next cycle — preset {$presetId} awaits a handoff reply");
             return null;
         }
 

@@ -10,21 +10,27 @@ with the draw tool. Configure Draw only for generated pictures.
 
 ## Novita AI
 
-Novita's image models are not one list like its chat models: each is its own endpoint,
-with its own parameters and answer (synchronous or queued, size as `W*H`, `WxH` or
-width/height). So the **Model** field is a list of endpoints checked against Novita's
-documentation, each with its own adapter:
+Novita is moving its image models onto one OpenAI-compatible protocol,
+`POST /openai/v1/images/generations` — every model there is called the same way, with
+the picture in the same answer. So **Image model ID** works like the model field of
+Vision: type an ID or press **Load models** to pick from Novita's catalog. The catalog
+is not split by kind, so models that look like image models are listed first.
 
-| Model | Endpoint | Notes |
-|---|---|---|
-| Qwen-Image | `/v3/async/qwen-image-txt2img` | 20B; good at text inside pictures. 256–1536 px per side. Queued. |
-| FLUX.1 [schnell] | `/v3beta/flux-1-schnell` | Fast and cheap. 64–2048 px. Returns at once. |
-| Seedream 4.0 | `/v3/seedream-4.0` | High quality. At least 1024×1024 pixels in total — smaller requests are scaled up. No watermark. |
-| Custom | any path you give | Any queued endpoint that takes `{ "prompt", "size": "W*H" }` and answers through `task-result` — the shape most new models share, e.g. `/v3/async/hunyuan-image-3`. |
+| Model ID | How it is called |
+|---|---|
+| any catalog model, e.g. `ming-image-0.1-design` (default) | `images/generations`, size `WxH` — at least 1024 on the short side, aspect kept; base64 or URL answer |
+| `seedream-4.0` | its own synchronous route `/v3/seedream-4.0`, at least 1024×1024 in total, no watermark |
+| `custom` | any queued endpoint you give that takes `{ "prompt", "size": "W*H" }` and answers through `task-result` |
 
-Requested sizes are fitted into what the model accepts with the aspect ratio kept. A
-queued model is polled until it finishes or **Wait for a picture** runs out (120 s by
-default). The picture is downloaded right away — Novita's links expire.
+Older models with routes of their own are being retired: in December 2026 the
+Qwen-Image route answered `route not found` and FLUX.1 schnell a 503 page — they are no
+longer offered. When a route is down Novita may answer with an HTML page; the driver
+reports that as "this endpoint is not available at Novita right now" instead of the
+page itself. If a model rejects Novita's extra fields (`output_format`, `watermark`),
+the request is repeated as plain OpenAI.
+
+A queued model is polled until it finishes or **Wait for a picture** runs out (120 s by
+default). Picture links expire, so pictures are downloaded right away.
 
 **Test** draws one small picture (a real, paid generation) and reports its size and
 time.

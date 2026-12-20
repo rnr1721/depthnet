@@ -3,6 +3,7 @@
 namespace App\Services\Agent\Capabilities\Draw\Drivers;
 
 use App\Contracts\Agent\Capabilities\DrawProviderInterface;
+use App\Contracts\Agent\Capabilities\ListsModelsInterface;
 use App\Services\Agent\Capabilities\Draw\DTO\DrawRequest;
 use App\Services\Agent\Capabilities\Draw\DTO\DrawResult;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
@@ -12,63 +13,56 @@ use Psr\Log\LoggerInterface;
 /**
  * Novita AI image generation.
  *
- * Unlike its chat/VLM models, Novita's image models have no common list:
- * each one is its own endpoint with its own parameters and answer shape
- * (sync or async, size as "W*H", "WxH" or width/height, URLs as objects or
- * strings). So the model field is a select of endpoints checked against
- * Novita's docs, each with its adapter, plus "custom": any async endpoint
- * that takes { prompt, size: "W*H" } and answers through task-result — the
- * shape most new models share (e.g. /v3/async/hunyuan-image-3).
+ * Novita is moving image models onto one OpenAI-compatible protocol:
+ * POST /openai/v1/images/generations with { model, prompt, size: "WxH" },
+ * the picture in the same answer (data[].b64_json or data[].url). Any
+ * model there is called the same way, so the model is a plain ID with
+ * "Load models" from Novita's catalog, as in Vision.
  *
- * Async flow: POST → { task_id } → poll GET /v3/async/task-result until
- * task.status is TASK_STATUS_SUCCEED (images[].image_url) or _FAILED
- * (task.reason). Image links expire; the picture is downloaded right away.
+ * Older models had endpoints of their own and are being retired (the
+ * Qwen-Image route answers "route not found", FLUX.1 schnell 503). Two
+ * ways to those remain:
+ *   - "seedream-4.0": its own synchronous route, still served;
+ *   - "custom": any queued endpoint that takes { prompt, size: "W*H" } and
+ *     answers through /v3/async/task-result.
  *
  * Config keys:
  *   api_key          — Novita API key
- *   model            — key of MODELS
+ *   model            — model ID for images/generations, or seedream-4.0 / custom
  *   custom_endpoint  — path for "custom", e.g. /v3/async/hunyuan-image-3
- *   timeout          — seconds to wait for a picture (async polling included)
+ *   timeout          — seconds to wait for a picture
  *   base_url         — default https://api.novita.ai
  */
-class NovitaDrawProvider implements DrawProviderInterface
+class NovitaDrawProvider implements DrawProviderInterface, ListsModelsInterface
 {
     public const DRIVER = 'novita';
 
+    /** The default: served on images/generations (Novita's docs, Dec 2026). */
+    public const DEFAULT_MODEL = 'ming-image-0.1-design';
+
     /**
-     * kind: how the request body is built and the answer read.
-     * min/max: pixel range per side the model accepts.
+     * Model IDs with a route of their own instead of images/generations.
+     * kind: how the body is built and the answer read; min/max per side.
      */
-    public const MODELS = [
-        'qwen-image' => [
-            'label' => 'Qwen-Image — 20B, good at text inside pictures',
-            'path'  => '/v3/async/qwen-image-txt2img',
-            'kind'  => 'async_star',
-            'min'   => 256,
-            'max'   => 1536,
-        ],
-        'flux-1-schnell' => [
-            'label' => 'FLUX.1 [schnell] — fast and cheap',
-            'path'  => '/v3beta/flux-1-schnell',
-            'kind'  => 'flux_sync',
-            'min'   => 64,
-            'max'   => 2048,
-        ],
+    public const LEGACY = [
         'seedream-4.0' => [
-            'label' => 'Seedream 4.0 — high quality, at least 1024×1024',
+            'label' => 'Seedream 4.0 — its own route, at least 1024×1024',
             'path'  => '/v3/seedream-4.0',
             'kind'  => 'seedream_sync',
             'min'   => 1024,
             'max'   => 4096,
         ],
         'custom' => [
-            'label' => 'Custom async endpoint (prompt + size "W*H")',
+            'label' => 'Custom queued endpoint (prompt + size "W*H")',
             'path'  => null,
             'kind'  => 'async_star',
             'min'   => 256,
             'max'   => 2048,
         ],
     ];
+
+    /** images/generations: "1K and above" (Novita docs); short side raised to 1024. */
+    private const OPENAI_SPEC = ['kind' => 'openai_images', 'min' => 1024, 'max' => 4096];
 
     /** Largest picture we download, bytes. */
     private const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -86,7 +80,7 @@ class NovitaDrawProvider implements DrawProviderInterface
     ) {
         $this->apiKey         = (string) ($config['api_key'] ?? '');
         $this->baseUrl        = rtrim((string) ($config['base_url'] ?? 'https://api.novita.ai'), '/');
-        $this->model          = (string) ($config['model'] ?? 'qwen-image');
+        $this->model          = trim((string) ($config['model'] ?? '')) ?: self::DEFAULT_MODEL;
         $this->customEndpoint = trim((string) ($config['custom_endpoint'] ?? ''));
         $this->timeout        = max(20, min(300, (int) ($config['timeout'] ?? 120)));
     }
@@ -114,17 +108,17 @@ class NovitaDrawProvider implements DrawProviderInterface
                 'required'    => true,
             ],
             'model' => [
-                'type'        => 'select',
-                'label'       => 'Model',
-                'description' => 'Novita\'s image models are separate endpoints, not one list; these are checked '
-                    . 'against its docs. "Custom" takes any async endpoint with prompt + size.',
-                'options'     => array_map(fn ($m) => $m['label'], self::MODELS),
+                'type'        => 'text',
+                'label'       => 'Image model ID',
+                'description' => 'A model served on Novita\'s images/generations, e.g. ' . self::DEFAULT_MODEL . ' — "Load models" '
+                    . 'lists the catalog. Also: seedream-4.0 (its own route), or custom (a queued endpoint below).',
+                'placeholder' => 'e.g. ' . self::DEFAULT_MODEL,
                 'required'    => true,
             ],
             'custom_endpoint' => [
                 'type'        => 'text',
                 'label'       => 'Custom endpoint',
-                'description' => 'For "Custom": the endpoint path from Novita\'s docs. It must take '
+                'description' => 'For model "custom": the endpoint path from Novita\'s docs. It must take '
                     . '{ "prompt", "size": "W*H" } and return a task_id.',
                 'placeholder' => '/v3/async/hunyuan-image-3',
                 'required'    => false,
@@ -149,7 +143,7 @@ class NovitaDrawProvider implements DrawProviderInterface
     public function getDefaultConfig(): array
     {
         return [
-            'model'    => 'qwen-image',
+            'model'    => self::DEFAULT_MODEL,
             'timeout'  => 120,
             'base_url' => 'https://api.novita.ai',
         ];
@@ -163,9 +157,9 @@ class NovitaDrawProvider implements DrawProviderInterface
             $errors['api_key'] = 'API key is required.';
         }
 
-        $model = (string) ($config['model'] ?? 'qwen-image');
-        if (!array_key_exists($model, self::MODELS)) {
-            $errors['model'] = 'Choose one of the listed models.';
+        $model = trim((string) ($config['model'] ?? ''));
+        if ($model === '' || !preg_match('#^[\w./:@-]{1,120}$#', $model)) {
+            $errors['model'] = 'Give a model ID, e.g. ' . self::DEFAULT_MODEL . '.';
         }
 
         if ($model === 'custom') {
@@ -190,12 +184,13 @@ class NovitaDrawProvider implements DrawProviderInterface
             return DrawResult::fail('Novita: API key is not set.');
         }
 
-        $spec = self::MODELS[$this->model] ?? null;
-        if ($spec === null) {
-            return DrawResult::fail("Novita: unknown model '{$this->model}'.");
-        }
+        $spec = self::LEGACY[$this->model] ?? self::OPENAI_SPEC;
 
-        $path = $this->model === 'custom' ? $this->customEndpoint : $spec['path'];
+        $path = match (true) {
+            $this->model === 'custom'           => $this->customEndpoint,
+            isset(self::LEGACY[$this->model])  => $spec['path'],
+            default                             => '/openai/v1/images/generations',
+        };
         if ($path === '' || $path === null) {
             return DrawResult::fail('Novita: the custom endpoint is not set.');
         }
@@ -206,17 +201,14 @@ class NovitaDrawProvider implements DrawProviderInterface
         }
 
         [$w, $h] = $this->fitSize($request->width, $request->height, $spec);
-        $seed = $request->seed ?? random_int(0, 2147483647);
         $label = $this->model === 'custom' ? $path : $this->model;
 
         try {
-            $url = match ($spec['kind']) {
-                'async_star'    => $this->runAsync($path, ['prompt' => $prompt, 'size' => "{$w}*{$h}"], $label),
-                'flux_sync'     => $this->runFlux($path, $prompt, $w, $h, $seed, $label),
-                'seedream_sync' => $this->runSeedream($path, $prompt, $w, $h, $label),
+            $image = match ($spec['kind']) {
+                'openai_images' => $this->runOpenAiImages($path, $prompt, $w, $h, $label),
+                'async_star'    => $this->download($this->runAsync($path, ['prompt' => $prompt, 'size' => "{$w}*{$h}"], $label)),
+                'seedream_sync' => $this->download($this->runSeedream($path, $prompt, $w, $h, $label)),
             };
-
-            $image = $this->download($url);
         } catch (DrawFailure $e) {
             return DrawResult::fail($e->getMessage());
         } catch (\Throwable $e) {
@@ -227,8 +219,62 @@ class NovitaDrawProvider implements DrawProviderInterface
             'model'  => $label,
             'width'  => $w,
             'height' => $h,
-            'seed'   => $spec['kind'] === 'flux_sync' ? $seed : null,
+            'seed'   => null,
         ]);
+    }
+
+    // ── ListsModelsInterface ─────────────────────────────────────────────────
+
+    /**
+     * Novita's catalog (OpenAI-compatible /models). It is not split by kind,
+     * so likely image models are put first; Seedream 4.0 and "custom" are
+     * added as the special routes they are.
+     */
+    public function listModels(): array
+    {
+        $special = [
+            ['id' => 'seedream-4.0', 'title' => 'Seedream 4.0 (own route)', 'description' => self::LEGACY['seedream-4.0']['label']],
+            ['id' => 'custom', 'title' => 'Custom queued endpoint', 'description' => self::LEGACY['custom']['label']],
+        ];
+
+        if ($this->apiKey === '') {
+            return $special;
+        }
+
+        try {
+            $response = $this->http->withToken($this->apiKey)->acceptJson()->timeout(20)
+                ->get($this->baseUrl . '/openai/v1/models');
+            if ($response->failed()) {
+                $this->logger->error('NovitaDrawProvider: model list error.', ['status' => $response->status()]);
+                return $special;
+            }
+
+            $models = [];
+            foreach ((array) $response->json('data', []) as $m) {
+                $id = $m['id'] ?? null;
+                if (!is_string($id) || $id === '') {
+                    continue;
+                }
+                $models[] = [
+                    'id'          => $id,
+                    'title'       => (string) ($m['title'] ?? $m['display_name'] ?? $id),
+                    'description' => mb_substr((string) ($m['description'] ?? ''), 0, 160),
+                ];
+            }
+
+            $looksLikeImage = fn (array $m) => (bool) preg_match(
+                '/image|flux|seedream|ming|stable-diffusion|sdxl|kolors|hidream|imagen|dall|recraft|ideogram/i',
+                $m['id'] . ' ' . $m['title']
+            );
+            return array_merge(
+                array_values(array_filter($models, $looksLikeImage)),
+                $special,
+                array_values(array_filter($models, fn ($m) => !$looksLikeImage($m)))
+            );
+        } catch (\Throwable $e) {
+            $this->logger->error('NovitaDrawProvider: model list failed: ' . $e->getMessage());
+            return $special;
+        }
     }
 
     // ── Model adapters ───────────────────────────────────────────────────────
@@ -275,25 +321,45 @@ class NovitaDrawProvider implements DrawProviderInterface
         throw new DrawFailure("Novita ({$label}): no picture after {$this->timeout}s (the task may still finish on Novita's side).");
     }
 
-    private function runFlux(string $path, string $prompt, int $w, int $h, int $seed, string $label): string
+    /**
+     * images/generations: the picture comes back in the answer, as base64
+     * (asked for) or a URL. Novita-specific extras (output_format, watermark)
+     * are sent too; a model that rejects them gets the plain OpenAI body.
+     */
+    private function runOpenAiImages(string $path, string $prompt, int $w, int $h, string $label): ImageData
     {
-        $response = $this->client()->post($this->baseUrl . $path, [
-            'prompt'                => mb_substr($prompt, 0, 1024),
-            'width'                 => $w,
-            'height'                => $h,
-            'image_num'             => 1,
-            'steps'                 => 4,
-            'seed'                  => $seed,
-            'response_image_format' => 'png',
-        ]);
+        $plain = ['model' => $this->model, 'prompt' => $prompt, 'size' => "{$w}x{$h}", 'n' => 1];
+        $full  = $plain + ['response_format' => 'b64_json', 'output_format' => 'png', 'watermark' => false];
+
+        $response = $this->client()->post($this->baseUrl . $path, $full);
+        if (in_array($response->status(), [400, 422], true)) {
+            $response = $this->client()->post($this->baseUrl . $path, $plain);
+        }
         $this->failOnError($response, $label);
 
-        $url = (string) $response->json('images.0.image_url', '');
-        if ($url === '') {
+        $first = $response->json('data.0');
+        if (!is_array($first)) {
             throw new DrawFailure("Novita ({$label}): no image in the answer.");
         }
 
-        return $url;
+        if (!empty($first['b64_json'])) {
+            $bytes = base64_decode((string) $first['b64_json'], true);
+            if ($bytes === false || $bytes === '' || strlen($bytes) > self::MAX_IMAGE_BYTES) {
+                throw new DrawFailure("Novita ({$label}): the picture in the answer is broken or too large.");
+            }
+            $mime = (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes) ?: 'image/png';
+            if (!str_starts_with($mime, 'image/')) {
+                throw new DrawFailure("Novita ({$label}): the answer did not carry an image.");
+            }
+
+            return ImageData::fromBinary($bytes, $mime, 'draw:novita');
+        }
+
+        if (!empty($first['url'])) {
+            return $this->download((string) $first['url']);
+        }
+
+        throw new DrawFailure("Novita ({$label}): no image in the answer.");
     }
 
     private function runSeedream(string $path, string $prompt, int $w, int $h, string $label): string
@@ -319,8 +385,8 @@ class NovitaDrawProvider implements DrawProviderInterface
 
     /**
      * Fit the requested size into what the model takes, keeping the aspect:
-     * clamp the long side to max, raise the short side to min; Seedream also
-     * needs at least 1024×1024 pixels in total. Multiples of 8.
+     * clamp the long side to max, scale up when the short side is under min;
+     * Seedream also needs at least 1024×1024 pixels in total. Multiples of 8.
      *
      * @return array{0: int, 1: int}
      */
@@ -332,6 +398,13 @@ class NovitaDrawProvider implements DrawProviderInterface
         $scale = min(1.0, $spec['max'] / max($w, $h));
         $w *= $scale;
         $h *= $scale;
+
+        // Too small for the model: scale up, keeping the aspect.
+        if (min($w, $h) < $spec['min']) {
+            $up = $spec['min'] / min($w, $h);
+            $w *= $up;
+            $h *= $up;
+        }
 
         if ($spec['kind'] === 'seedream_sync' && $w * $h < 1024 * 1024) {
             $up = sqrt((1024 * 1024) / ($w * $h));
@@ -394,7 +467,14 @@ class NovitaDrawProvider implements DrawProviderInterface
             $status >= 500  => 'provider server error, try again later',
             default         => 'request rejected',
         };
-        $detail = mb_substr(trim((string) ($response->json('message') ?? $response->json('reason') ?? $response->body())), 0, 200);
+        $body = ltrim($response->body());
+        if (str_starts_with($body, '<')) {
+            // An HTML page instead of JSON: the route is down or being retired at Novita.
+            throw new DrawFailure("Novita ({$label}) error {$status}: this endpoint is not available at Novita right now"
+                . ($status >= 500 ? ' (it may be retired — try another model)' : '') . '.');
+        }
+        $detail = mb_substr(trim((string) ($response->json('message') ?? $response->json('reason')
+            ?? $response->json('error.message') ?? $response->json('error') ?? $body)), 0, 200);
 
         throw new DrawFailure("Novita ({$label}) error {$status}: {$reason}." . ($detail !== '' ? " {$detail}" : ''));
     }

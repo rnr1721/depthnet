@@ -30,6 +30,7 @@ class BrowserService implements BrowserServiceInterface
         protected string $serviceUrl,
         protected int $timeout = 60,
         protected array $policy = [],
+        protected array $options = [],
     ) {
         $this->serviceUrl = rtrim($this->serviceUrl, '/');
     }
@@ -78,6 +79,26 @@ class BrowserService implements BrowserServiceInterface
         return $this->dispatch($sessionId, 'close');
     }
 
+    public function read(string $sessionId, ?int $part = null): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'read', $part !== null ? ['part' => $part] : []);
+    }
+
+    public function find(string $sessionId, string $query, int $nth = 1): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'find', ['query' => $query, 'nth' => max(1, $nth)]);
+    }
+
+    public function select(string $sessionId, string $target, string $option): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'select', ['selector' => $target, 'value' => $option]);
+    }
+
+    public function check(string $sessionId, string $target, bool $checked = true): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'check', ['selector' => $target, 'checked' => $checked]);
+    }
+
     public function ping(): bool
     {
         try {
@@ -111,6 +132,7 @@ class BrowserService implements BrowserServiceInterface
                         'allowedDomains' => array_values($this->policy['allowedDomains'] ?? []),
                         'blockedDomains' => array_values($this->policy['blockedDomains'] ?? []),
                     ],
+                    'options'   => (object) $this->options,
                 ]);
 
             $data = $response->json();
@@ -174,6 +196,9 @@ class BrowserService implements BrowserServiceInterface
                                             ? "Typed a secret value into {$data['into']}"
                                             : "Typed \"{$data['typed']}\" into {$data['into']}")
                                          . (!empty($data['submitted']) ? ' (submitted)' : ''),
+            isset($data['selected'])  => "Selected \"{$data['selected']}\" in {$data['into']}",
+            isset($data['toggled'])   => ucfirst($data['toggled']) . ": {$data['into']}",
+            isset($data['found'])     => $this->findLine((array) $data['found']),
             isset($data['pressed'])   => "Pressed: {$data['pressed']}",
             isset($data['scrolled'])  => "Scrolled {$data['scrolled']}px",
             isset($data['navigated']) => "Went {$data['navigated']}",
@@ -181,5 +206,33 @@ class BrowserService implements BrowserServiceInterface
             isset($data['pong'])      => 'Browser service is online.',
             default                   => null,
         };
+    }
+
+    /**
+     * "Found 3 × "query" — showing match 1:" plus where else it occurs.
+     */
+    protected function findLine(array $found): string
+    {
+        $query = (string) ($found['query'] ?? '');
+        $total = (int) ($found['total'] ?? 0);
+
+        if ($total === 0) {
+            return "Not found on this page: \"{$query}\"";
+        }
+
+        $nth = (int) ($found['nth'] ?? 1);
+        $line = $nth > $total
+            ? "Found {$total} × \"{$query}\" — there is no match {$nth}"
+            : "Found {$total} × \"{$query}\" — scrolled to match {$nth}";
+
+        $snippets = array_slice((array) ($found['snippets'] ?? []), 0, 5);
+        foreach ($snippets as $i => $snippet) {
+            $line .= "\n   " . ($i + 1) . '. ' . $snippet;
+        }
+        if ($total > count($snippets)) {
+            $line .= "\n   …";
+        }
+
+        return $line;
     }
 }

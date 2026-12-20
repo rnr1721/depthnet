@@ -37,6 +37,11 @@ class BrowserServiceFactory
             'blockedDomains' => DomainList::parse((string) $context->get('blocked_domains', '')),
         ];
 
-        return new BrowserService($this->http, $this->logger, $url, $timeout, $policy);
+        $options = array_filter([
+            'textLimit'  => (int) $context->get('text_limit', 0) ?: null,
+            'linksLimit' => (int) $context->get('links_limit', 0) ?: null,
+        ]);
+
+        return new BrowserService($this->http, $this->logger, $url, $timeout, $policy, $options);
     }
 }

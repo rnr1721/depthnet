@@ -59,6 +59,27 @@ interface BrowserServiceInterface
     public function close(string $sessionId): BrowserResult;
 
     /**
+     * Page text without element lists: part N, or (null) the text right
+     * after what was shown last.
+     */
+    public function read(string $sessionId, ?int $part = null): BrowserResult;
+
+    /**
+     * Find text like Ctrl+F: scroll the nth match into view.
+     */
+    public function find(string $sessionId, string $query, int $nth = 1): BrowserResult;
+
+    /**
+     * Choose a <select> option by visible text (several: "a; b").
+     */
+    public function select(string $sessionId, string $target, string $option): BrowserResult;
+
+    /**
+     * Tick (true) or untick (false) a checkbox, switch or radio.
+     */
+    public function check(string $sessionId, string $target, bool $checked = true): BrowserResult;
+
+    /**
      * Liveness check against the service.
      */
     public function ping(): bool;

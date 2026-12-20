@@ -28,6 +28,15 @@ final class BrowserSnapshot
         public readonly int $scrollY,
         public readonly int $scrollHeight,
         public readonly int $viewportHeight,
+        public readonly ?int $status = null,        // HTTP status of the page, when known
+        public readonly int $textStart = 0,         // position of the shown text in the page text
+        public readonly int $textEnd = 0,
+        public readonly int $textTotal = 0,
+        public readonly bool $textPastEnd = false,  // a read went past the last part
+        public readonly bool $textOnly = false,     // read: text without element lists
+        public readonly int $inputsTotal = 0,       // elements on the page; the lists hold the nearest ones
+        public readonly int $buttonsTotal = 0,
+        public readonly int $linksTotal = 0,
     ) {
     }
 
@@ -50,7 +59,33 @@ final class BrowserSnapshot
             scrollY:        (int) ($data['scrollY'] ?? 0),
             scrollHeight:   (int) ($data['scrollHeight'] ?? 0),
             viewportHeight: (int) ($data['viewportHeight'] ?? 0),
+            status:         isset($data['status']) ? (int) $data['status'] : null,
+            textStart:      (int) ($data['textStart'] ?? 0),
+            textEnd:        (int) ($data['textEnd'] ?? 0),
+            textTotal:      (int) ($data['textTotal'] ?? 0),
+            textPastEnd:    (bool) ($data['textPastEnd'] ?? false),
+            textOnly:       (bool) ($data['textOnly'] ?? false),
+            inputsTotal:    (int) ($data['inputsTotal'] ?? count($data['inputs'] ?? [])),
+            buttonsTotal:   (int) ($data['buttonsTotal'] ?? count($data['buttons'] ?? [])),
+            linksTotal:     (int) ($data['linksTotal'] ?? count($data['links'] ?? [])),
         );
+    }
+
+    /**
+     * Which part of the page text is shown, counted in parts of $partSize.
+     *
+     * @return array{0: int, 1: int} [part, of]
+     */
+    public function textPart(int $partSize): array
+    {
+        $size = max(1, $partSize);
+        $of = max(1, (int) ceil($this->textTotal / $size));
+
+        // By where the shown text ends: a window that starts mid-part (after
+        // a scroll or a continued read) is counted as the part it reaches.
+        $part = (int) ceil(max(1, $this->textEnd) / $size);
+
+        return [max(1, min($of, $part)), $of];
     }
 
     /**

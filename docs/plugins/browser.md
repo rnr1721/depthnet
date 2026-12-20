@@ -31,6 +31,8 @@ Enable the **Browser** plugin in your preset settings and configure:
 | **Browser Service URL** | URL of the Playwright service. Default: `http://browser-service:3001`. |
 | **Enable direct search method** | Off by default. When off, the `search` command is hidden and the agent opens search engines as normal pages instead. Direct search-by-URL often trips captchas and confuses the agent, so leaving this off is usually more reliable. |
 | **Request Timeout (seconds)** | How long to wait for a browser action to complete (10–120). Default: `60`. |
+| **Snapshot text size** | Characters of page text per snapshot or `read` (500–50000). Default: `3000`. |
+| **Links per snapshot** | How many links get a number (5–300). Default: `30`. |
 | **Allowed Domains** | Comma-separated whitelist. If set, only these domains (and their subdomains) can be visited. Leave empty to allow all. |
 | **Blocked Domains** | Comma-separated blacklist of domains (and their subdomains) the agent is not allowed to open. |
 | **Search Engine** | Which engine the `search` command uses (Google, Bing, DuckDuckGo, Brave). Only relevant when direct search is enabled. |
@@ -63,9 +65,28 @@ The agent then clicks `[3]` by writing `[browser click]3[/browser]`, types into 
 
 Snapshots also include:
 
-- **Current values** of input fields (so the agent can see what's already entered)
+- **Current values** of input fields (so the agent can see what's already entered), `[x]`/`[ ]` for checkboxes, the options of a dropdown, `(disabled)` where it applies
+- **Labels** of fields as a person sees them — `<label for>`, `aria-label`, `aria-labelledby` — rather than generated `name`s
+- **Rich editors and web components**: `contenteditable` areas (web messengers, editors), `role=textbox/combobox/checkbox`, and elements inside open shadow DOM
 - A **scroll position** hint (`Scroll: 85%, more below ↓`) so the agent knows whether there's more content below
+- The **HTTP status** when a page is an error (`(HTTP 404)`)
 - A **dialog/modal warning** when a modal is open, so the agent knows to act inside it or close it first
+
+### Text and long pages
+
+The text comes from the live, rendered page: from `<main>` when the page has one,
+otherwise from the body without navigation, header, footer and side columns. Hidden
+text is not included.
+
+One snapshot shows a window of the text (**Snapshot text size**, 3000 characters by
+default). The window starts at what is on screen, so scrolling reads on; the header
+says where you are — `── Content (part 2 of 7) ──`. `read` continues the text without
+scrolling and without repeating the element lists, which is the cheap way through a
+long article; `find` jumps to a phrase.
+
+Elements are numbered nearest-to-the-view first: after a scroll, the links you see get
+numbers even on a page with hundreds of them. When a list is cut, its header says so —
+`── Links (30 of 214, nearest to the view first) ──`.
 
 ## Automatic snapshots after actions
 
@@ -77,13 +98,17 @@ Elements are referenced by their **number** from the snapshot (preferred). A CSS
 
 | Command | Description |
 |---|---|
-| `[browser open]https://example.com[/browser]` | Open a URL |
+| `[browser open]https://example.com[/browser]` | Open a URL (a bare `example.com` gets `https://`) |
 | `[browser snapshot][/browser]` | Get a structured snapshot of the current page |
 | `[browser click]3[/browser]` | Click element number 3 from the snapshot |
 | `[browser type]2 | hello world[/browser]` | Type text into input number 2 (`number \| text`) |
 | `[browser type]2 | mypassword | submit[/browser]` | Type, then press Enter to submit (`number \| text \| submit`) |
+| `[browser select]4 | Ukraine[/browser]` | Choose an option in dropdown 4 by its text (several: `4 \| a; b`). `type` into a dropdown does the same |
+| `[browser check]5[/browser]` / `[browser uncheck]5[/browser]` | Tick / untick checkbox, switch or radio 5 (custom-styled ones too) |
 | `[browser press]Enter[/browser]` | Press a keyboard key |
-| `[browser scroll]500[/browser]` | Scroll down by N pixels (negative to scroll up) |
+| `[browser scroll]500[/browser]` | Scroll down by N pixels (negative to scroll up); the snapshot text then starts at what is on screen |
+| `[browser read][/browser]` | Next part of the page text — text only, no element lists. `[browser read]3[/browser]` reads part 3 |
+| `[browser find]delivery terms[/browser]` | Find text like Ctrl+F: scrolls to the match, lists where else it occurs. `text \| 2` goes to the 2nd match |
 | `[browser back][/browser]` | Navigate back |
 | `[browser close][/browser]` | Close the browser session |
 | `[browser search]query[/browser]` | Search the web (only when direct search is enabled) |

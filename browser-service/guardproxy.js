@@ -53,7 +53,7 @@ export async function startGuardProxy(guard, hooks = {}) {
 
         const verdict = await guard.resolveConnect(target.hostname);
         if (!verdict.ip) {
-            onBlock({ host: target.hostname, reason: verdict.reason });
+            if (verdict.reason !== 'host not found') onBlock({ host: target.hostname, reason: verdict.reason });
             res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
             return res.end(`Blocked by the browser network policy: ${target.hostname} (${verdict.reason}).`);
         }
@@ -98,7 +98,9 @@ export async function startGuardProxy(guard, hooks = {}) {
 
         const verdict = await guard.resolveConnect(hp.host);
         if (!verdict.ip) {
-            onBlock({ host: hp.host, reason: verdict.reason });
+            // A name that doesn't resolve is not a policy decision (and Chrome's
+            // own background requests hit those) — don't report it as one.
+            if (verdict.reason !== 'host not found') onBlock({ host: hp.host, reason: verdict.reason });
             return clientSocket.end('HTTP/1.1 403 Forbidden\r\nX-DN-Blocked: ' + verdict.reason + '\r\n\r\n');
         }
 

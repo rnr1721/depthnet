@@ -18,14 +18,18 @@ The browser is a real browser session that persists between cycles: open pages, 
 
 - Act by element number. Take the numbers from the most recent snapshot — after a navigation, a submit or a click that changes the page, the old numbers describe a page that is gone.
 - Only the last browser result of a cycle is shown to you. When the outcome of each step matters (a click, then checking where it led), do one action per cycle. Typing into fields and then submitting may be combined.
-- Snapshot text is shortened on long pages. Scroll to read further; the scroll line at the end tells you whether there is more below.
-- If the expected element is missing, the page may still be loading or may need scrolling — take a new snapshot before assuming it does not exist.
+- A snapshot shows one part of the page text; the Content header says which part of how many. To read on, use `read` — it continues the text without repeating the element lists, so it is the cheap way through an article. Scrolling also moves the text to what is on screen.
+- Looking for something specific on a long page: `find` it instead of reading everything.
+- Lists of elements are cut on big pages and favour what is on screen. If a link or button you expect is missing, scroll to where it should be or `find` its text, then take the numbers from that snapshot.
+- If the expected element is missing, the page may still be loading — take a new snapshot before assuming it does not exist.
+- Dropdowns: `select` the option by its text. Checkboxes and switches: `check` / `uncheck`, then read their state (`[x]` / `[ ]`) in the result.
 
 ## Obstacles
 
 - Cookie and consent banners: the snapshot warns when a dialog is open. Accept or reject it first; until then the page behind it does not react.
 - Captchas and "are you a robot" pages: do not try to solve or bypass them. Go another way — a different source, the site's own search, a direct page — or report that the site cannot be reached automatically.
-- "Domain not allowed": the operator restricts which sites you may visit. Look for the information elsewhere.
+- "Domain not allowed" or a line starting with ⛔: the operator's policy keeps the browser away from that site or address (internal networks are always closed). Look for the information elsewhere; don't try to reach the same place another way.
+- An error page: the address line shows the HTTP status (`HTTP 404`, `HTTP 403`). Don't read an error page as the site's content.
 
 ## Forms and logins
 

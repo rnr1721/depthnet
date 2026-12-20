@@ -80,7 +80,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         if ($searchEnabled) {
             $instructions[] = 'Search ' . $engine . ':   [browser search]best php frameworks 2026[/browser]';
         } else {
-            $instructions[] = 'Search: Search: It\'s best not to use direct links for searching, as search engines often block them. It\'s better to visit the search engine\'s website and search in the usual way.';
+            $instructions[] = 'Search: don\'t open search-result URLs directly — search engines often block them. Open the search engine\'s site and type the query, as a person would.';
         }
 
         return array_merge($instructions, [
@@ -88,8 +88,12 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'Click element:      [browser click]3[/browser]   (number from the snapshot)',
             'Type into field:    [browser type]2 | your text here[/browser]   (number | text)',
             'Type and submit:    [browser type]2 | your text | submit[/browser]   (adds Enter)',
+            'Choose in dropdown: [browser select]4 | Ukraine[/browser]   (option text)',
+            'Tick / untick:      [browser check]5[/browser]   [browser uncheck]5[/browser]',
             'Press key:          [browser press]Enter[/browser]',
-            'Scroll down:        [browser scroll]500[/browser]',
+            'Scroll down:        [browser scroll]500[/browser]   (snapshot text then starts at what is on screen)',
+            'Read text further:  [browser read][/browser]   (next part of the page text, no element lists)   [browser read]3[/browser]   (part 3)',
+            'Find on page:       [browser find]delivery terms[/browser]   (like Ctrl+F; "text | 2" for the 2nd match)',
             'Go back:            [browser back][/browser]',
             'Close session:      [browser close][/browser]',
             '',
@@ -102,7 +106,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $searchEnabled = (bool) ($config['enable_search'] ?? false);
         $engine = self::SEARCH_ENGINES[$config['search_engine'] ?? 'google']['label'] ?? 'Google';
 
-        $methods = ['open', 'snapshot', 'click', 'type', 'press', 'scroll', 'back', 'close'];
+        $methods = ['open', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'close'];
         if ($searchEnabled) {
             // place 'search' right after 'open'
             array_splice($methods, 1, 0, 'search');
@@ -110,7 +114,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
         $contentParts = [
             'Argument depends on method.',
-            'open: full URL, e.g. "https://example.com".',
+            'open: URL, e.g. "https://example.com" (a bare domain like "example.com" gets https://).',
         ];
         if ($searchEnabled) {
             $contentParts[] = 'search: query string via ' . $engine . '.';
@@ -119,8 +123,12 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'snapshot: leave empty — returns the numbered page structure.',
             'click: element NUMBER from the snapshot (preferred), e.g. "3". CSS selector or "text=..." also accepted.',
             'type: "NUMBER | text" or "NUMBER | text | submit" to press Enter after. NUMBER is the input number from the snapshot.',
+            'select: "NUMBER | option text" for a dropdown; several options "NUMBER | a; b".',
+            'check/uncheck: checkbox, switch or radio NUMBER.',
             'press: key name, e.g. "Enter" or "Tab".',
-            'scroll: pixels to scroll, e.g. "500".',
+            'scroll: pixels to scroll, e.g. "500"; negative scrolls up. The snapshot text then starts at what is on screen.',
+            'read: empty = the page text right after what was shown; a number = that part. Text only, no element lists.',
+            'find: text to find on the page (like Ctrl+F); "text | 2" scrolls to the 2nd match.',
             'back/close: leave empty.',
         ]);
 
@@ -171,7 +179,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function getSelfClosingTags(): array
     {
-        return ['snapshot', 'back', 'close'];
+        return ['snapshot', 'back', 'close', 'read'];
     }
 
     /**
@@ -235,6 +243,25 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 'placeholder' => 'malicious-site.com',
                 'required'    => false,
             ],
+            'text_limit' => [
+                'type'        => 'number',
+                'label'       => 'Snapshot text size (characters)',
+                'description' => 'How much page text one snapshot or read shows. Larger costs more tokens per step; '
+                    . 'smaller means more read steps on long pages.',
+                'min'         => 500,
+                'max'         => 50000,
+                'value'       => 3000,
+                'required'    => false,
+            ],
+            'links_limit' => [
+                'type'        => 'number',
+                'label'       => 'Links per snapshot',
+                'description' => 'How many links get a number. Links in and just below the view come first.',
+                'min'         => 5,
+                'max'         => 300,
+                'value'       => 30,
+                'required'    => false,
+            ],
             'search_engine' => [
                 'type'    => 'select',
                 'label'   => 'Search Engine',
@@ -252,6 +279,8 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'enable_search'   => false,
             'service_url'     => env('BROWSER_SERVICE_URL', 'http://browser-service:3001'),
             'request_timeout' => 60,
+            'text_limit'      => 3000,
+            'links_limit'     => 30,
             'allowed_domains' => '',
             'blocked_domains' => '',
             'search_engine'   => 'google',
@@ -291,8 +320,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return $this->helpText($context);
         }
 
-        if (filter_var($content, FILTER_VALIDATE_URL)) {
-            return $this->open($content, $context);
+        $url = $this->normaliseUrl($content);
+        if (filter_var($url, FILTER_VALIDATE_URL)) {
+            return $this->open($url, $context);
         }
 
         return 'Error: Use correct syntax to navigate. ' . $this->helpText($context);
@@ -302,7 +332,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function open(string $content, PluginExecutionContext $context): string
     {
-        $url = trim($content);
+        $url = $this->normaliseUrl($content);
 
         if (!filter_var($url, FILTER_VALIDATE_URL)) {
             return 'Error: Invalid URL — ' . $url;
@@ -406,6 +436,68 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return $this->render($this->service($context)->scroll($this->sessionId($context), $pixels));
     }
 
+    /**
+     * "4 | Ukraine" → choose "Ukraine" in dropdown 4.
+     */
+    public function select(string $content, PluginExecutionContext $context): string
+    {
+        $parts = array_map('trim', explode('|', trim($content), 2));
+        if (count($parts) < 2 || $parts[0] === '' || $parts[1] === '') {
+            return 'Error: expected "NUMBER | option text", e.g. 4 | Ukraine';
+        }
+
+        return $this->render($this->service($context)->select($this->sessionId($context), $parts[0], $parts[1]));
+    }
+
+    public function check(string $content, PluginExecutionContext $context): string
+    {
+        $target = trim($content);
+        if ($target === '') {
+            return 'Error: provide the checkbox number from the snapshot, e.g. 5.';
+        }
+
+        return $this->render($this->service($context)->check($this->sessionId($context), $target, true));
+    }
+
+    public function uncheck(string $content, PluginExecutionContext $context): string
+    {
+        $target = trim($content);
+        if ($target === '') {
+            return 'Error: provide the checkbox number from the snapshot, e.g. 5.';
+        }
+
+        return $this->render($this->service($context)->check($this->sessionId($context), $target, false));
+    }
+
+    /**
+     * Empty → the text right after what was shown; "3" → part 3.
+     */
+    public function read(string $content, PluginExecutionContext $context): string
+    {
+        $content = trim($content);
+        $part = ctype_digit($content) && (int) $content > 0 ? (int) $content : null;
+
+        return $this->render($this->service($context)->read($this->sessionId($context), $part));
+    }
+
+    /**
+     * "delivery terms" or "delivery terms | 2" (2nd match).
+     */
+    public function find(string $content, PluginExecutionContext $context): string
+    {
+        $content = trim($content);
+        $nth = 1;
+        if (preg_match('/^(.*?)\s*\|\s*(\d+)$/s', $content, $m)) {
+            $content = trim($m[1]);
+            $nth = max(1, (int) $m[2]);
+        }
+        if ($content === '') {
+            return 'Error: what should I find? e.g. delivery terms';
+        }
+
+        return $this->render($this->service($context)->find($this->sessionId($context), $content, $nth));
+    }
+
     public function back(string $content, PluginExecutionContext $context): string
     {
         return $this->render($this->service($context)->back($this->sessionId($context)));
@@ -468,12 +560,14 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $notice = $this->blockedNotice($result);
 
         if ($result->hasSnapshot()) {
-            $snapshot = $this->formatSnapshot($result->snapshot);
+            $snapshot = $this->formatSnapshot($result->snapshot, $this->partSize);
             if (!$result->confirmation) {
                 return $notice . $snapshot;
             }
-            // A blocked click is reported as a non-fatal notice, not a success.
-            $prefix = str_starts_with($result->confirmation, 'Could not') ? '⚠️ ' : '✓ ';
+            // A blocked click, a miss of find, a back with no history are
+            // non-fatal notices, not successes.
+            $prefix = preg_match('/^(Could not|Not found)|there is no match|Went nowhere/', $result->confirmation)
+                ? '⚠️ ' : '✓ ';
             return $prefix . $result->confirmation . "\n" . $notice . "\n" . $snapshot;
         }
 
@@ -498,51 +592,37 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return '⛔ Not loaded by policy: ' . implode(', ', $items) . $more . "\n";
     }
 
-    private function formatSnapshot(BrowserSnapshot $s): string
+    private function formatSnapshot(BrowserSnapshot $s, int $partSize = 3000): string
     {
         $lines = [];
 
         $lines[] = '📄 ' . $s->title;
-        $lines[] = '🔗 ' . $s->url;
+        $lines[] = '🔗 ' . $s->url . ($s->status !== null && $s->status >= 400 ? "  (HTTP {$s->status})" : '');
 
-        if ($s->modalOpen) {
+        if ($s->modalOpen && !$s->textOnly) {
             $lines[] = '⚠️  A dialog/modal is open. The elements below are inside it — act on them, or close the dialog to return to the page.';
         }
 
-        if ($s->text !== '') {
+        [$part, $of] = $s->textPart($partSize);
+
+        if ($s->textPastEnd) {
             $lines[] = '';
-            $lines[] = '── Content ──';
+            $lines[] = "── End of the page text (it has {$of} part" . ($of === 1 ? '' : 's') . ') ──';
+        } elseif ($s->text !== '') {
+            $lines[] = '';
+            $lines[] = $of > 1 ? "── Content (part {$part} of {$of}) ──" : '── Content ──';
             $lines[] = $s->text;
-            if ($s->textTruncated) {
-                $lines[] = '… (text truncated)';
+            if ($s->textEnd < $s->textTotal) {
+                $lines[] = '… (more text — read continues)';
             }
         }
 
-        if (!empty($s->inputs)) {
-            $lines[] = '';
-            $lines[] = '── Inputs ──';
-            foreach ($s->inputs as $input) {
-                $hint  = $input->placeholder ? " ({$input->placeholder})" : '';
-                $value = $input->value !== null ? "  = \"{$input->value}\"" : '';
-                $name  = $input->label !== '' ? ' ' . $input->label : '';
-                $lines[] = "  [{$input->ref}] {$input->type}{$name}{$hint}{$value}";
-            }
-        }
-
-        if (!empty($s->buttons)) {
-            $lines[] = '';
-            $lines[] = '── Buttons ──';
-            foreach ($s->buttons as $btn) {
-                $lines[] = "  [{$btn->ref}] {$btn->label}";
-            }
-        }
-
-        if (!empty($s->links)) {
-            $lines[] = '';
-            $lines[] = '── Links ──';
-            foreach ($s->links as $link) {
-                $lines[] = "  [{$link->ref}] {$link->label}  →  {$link->url}";
-            }
+        if (!$s->textOnly) {
+            $this->appendInputs($lines, $s);
+            $this->appendList($lines, 'Buttons', $s->buttons, $s->buttonsTotal,
+                fn ($b) => "  [{$b->ref}] {$b->label}" . ($b->disabled ? '  (disabled)' : ''));
+            $this->appendList($lines, 'Links', $s->links, $s->linksTotal,
+                fn ($l) => "  [{$l->ref}] {$l->label}  →  {$l->url}");
         }
 
         if ($s->isScrollable()) {
@@ -552,6 +632,41 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         }
 
         return implode("\n", $lines);
+    }
+
+    private function appendInputs(array &$lines, BrowserSnapshot $s): void
+    {
+        $this->appendList($lines, 'Inputs', $s->inputs, $s->inputsTotal, function ($input) {
+            $name  = $input->label !== '' ? ' ' . $input->label : '';
+            $hint  = $input->placeholder ? " ({$input->placeholder})" : '';
+            $state = match (true) {
+                $input->checked !== null => $input->checked ? '  [x]' : '  [ ]',
+                $input->value !== null   => "  = \"{$input->value}\"",
+                default                  => '',
+            };
+            $opts = $input->options ? '  options: ' . implode(' | ', $input->options) : '';
+            $off  = $input->disabled ? '  (disabled)' : '';
+
+            return "  [{$input->ref}] {$input->type}{$name}{$hint}{$state}{$opts}{$off}";
+        });
+    }
+
+    /**
+     * "── Links ──" or "── Links (30 of 214, nearest first) ──" + rows.
+     */
+    private function appendList(array &$lines, string $title, array $items, int $total, callable $row): void
+    {
+        if (empty($items)) {
+            return;
+        }
+
+        $lines[] = '';
+        $lines[] = $total > count($items)
+            ? '── ' . $title . ' (' . count($items) . " of {$total}, nearest to the view first) ──"
+            : "── {$title} ──";
+        foreach ($items as $item) {
+            $lines[] = $row($item);
+        }
     }
 
     // ── Image vision ─────────────────────────────────────────────────────────
@@ -618,9 +733,30 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     // ── Internal helpers ─────────────────────────────────────────────────────
 
+    /** Text part size of the current call, for "part N of M". */
+    private int $partSize = 3000;
+
     private function service(PluginExecutionContext $context): BrowserServiceInterface
     {
+        $this->partSize = max(500, (int) $context->get('text_limit', 3000) ?: 3000);
+
         return $this->serviceFactory->fromContext($context);
+    }
+
+    /**
+     * "example.com/page" → "https://example.com/page", like an address bar.
+     * Anything else is returned trimmed and left for validation.
+     */
+    private function normaliseUrl(string $content): string
+    {
+        $url = trim($content);
+
+        if ($url !== '' && !preg_match('#^[a-z][a-z0-9+.-]*://#i', $url)
+            && preg_match('#^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?([/?\#]\S*)?$#u', $url)) {
+            return 'https://' . $url;
+        }
+
+        return $url;
     }
 
     private function sessionId(PluginExecutionContext $context): string
@@ -665,8 +801,12 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             '  browser click 3            (number from snapshot)',
             '  browser type 2 | text      (number | text)',
             '  browser type 2 | text | submit',
+            '  browser select 4 | option',
+            '  browser check 5 / uncheck 5',
             '  browser press Enter',
             '  browser scroll 500',
+            '  browser read               (more page text)',
+            '  browser find text',
             '  browser back',
             '  browser close',
         ]));

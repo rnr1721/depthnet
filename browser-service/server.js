@@ -2,6 +2,7 @@ import express from 'express';
 import { chromium } from 'playwright';
 import { createNetGuard } from './netguard.js';
 import { startGuardProxy } from './guardproxy.js';
+import { pageSnapshot, pageFind } from './snapshot.js';
 
 const app = express();
 app.use(express.json());
@@ -110,7 +111,10 @@ async function createSession(sessionId) {
     const session = {
         browser: null, context: null, page: null, lastUsed: Date.now(),
         policy: { allowedDomains: [], blockedDomains: [] },
+        options: {},
         blocked: [],
+        nav: null,
+        textCursor: 0,
         proxy: null,
     };
 
@@ -151,6 +155,7 @@ async function createSession(sessionId) {
     });
 
     const page = await context.newPage();
+    bindPage(session, page);
 
     Object.assign(session, { browser, context, page });
     sessions.set(sessionId, session);
@@ -159,6 +164,7 @@ async function createSession(sessionId) {
     // We switch the active page to the newest one so the agent doesn't lose it.
     context.on('page', (newPage) => {
         console.log(`[session] new tab opened in ${sessionId}, switching active page`);
+        bindPage(session, newPage);
         session.page = newPage;
         // If the popup closes, fall back to the last remaining page.
         newPage.on('close', () => {
@@ -256,186 +262,61 @@ function blockedSummary(session) {
     });
 }
 
-// ── Snapshot builder ─────────────────────────────────────────────────────────
+// ── Snapshot ─────────────────────────────────────────────────────────────────
 
-/**
- * Build a structured snapshot of the current page state.
- *
- * Each interactive element (link, input, button) is tagged in the live DOM
- * with a `data-dn-ref="N"` attribute and exposed to the agent under that
- * number. The agent can then act by number ([browser click]3[/browser]) or
- * by raw selector/text — the resolver handles both. Tagging in the DOM means
- * the mapping survives reflows within a snapshot and never desyncs from a
- * separately-stored index.
- *
- * @param {import('playwright').Page} page
- * @returns {Promise<object>}
- */
-async function buildSnapshot(page) {
-    return await page.evaluate(
-        ({ textLimit, linksLimit }) => {
-            // Clear any refs from a previous snapshot so numbers don't accumulate
-            document.querySelectorAll('[data-dn-ref]').forEach(el => el.removeAttribute('data-dn-ref'));
+/** page → session, so helpers can reach per-session state (popups included). */
+const pageSessions = new WeakMap();
 
-            // Sequential, gap-free numbering. We DON'T assign during collection
-            // (filters would punch holes in the sequence — [1][2][3] then [6]).
-            // Instead each item carries its element; we number them at the very
-            // end, after all filtering, so the agent sees a clean 1..N list.
-            let refCounter = 0;
-            const assignRef = (el) => {
-                const ref = String(++refCounter);
-                el.setAttribute('data-dn-ref', ref);
-                return ref;
-            };
-
-            const isVisible = (el) => {
-                const rect = el.getBoundingClientRect();
-                if (rect.width === 0 && rect.height === 0) return false;
-                const style = window.getComputedStyle(el);
-                return style.visibility !== 'hidden' && style.display !== 'none';
-            };
-
-            // A modal/overlay is open when a large fixed-position element covers
-            // the centre of the screen. We surface this to the agent as a flag so
-            // it knows it's in a dialog (act inside it, or close it) — we do NOT
-            // try to hide the elements underneath. The browser is a universal tool;
-            // what's reachable is the agent's judgement, not ours to second-guess.
-            const detectModal = () => {
-                const centre = document.elementFromPoint(
-                    window.innerWidth / 2,
-                    window.innerHeight / 2
-                );
-                let node = centre;
-                while (node && node !== document.body) {
-                    const style = window.getComputedStyle(node);
-                    if (style.position === 'fixed') {
-                        const rect = node.getBoundingClientRect();
-                        const coversMost = rect.width >= window.innerWidth * 0.6
-                            && rect.height >= window.innerHeight * 0.6;
-                        if (coversMost) {
-                            return true;
-                        }
-                    }
-                    node = node.parentElement;
-                }
-                return false;
-            };
-
-            const modalOpen = detectModal();
-
-            // ── Text ────────────────────────────────────────────────────────
-            // Remove noise nodes before collecting text
-            const noiseSelectors = ['nav', 'footer', 'aside', 'header', 'script', 'style', 'noscript'];
-            const cloned = document.body.cloneNode(true);
-            noiseSelectors.forEach(sel => {
-                cloned.querySelectorAll(sel).forEach(el => el.remove());
-            });
-            const rawText = (cloned.innerText || cloned.textContent || '')
-                .replace(/\s{3,}/g, '\n\n')
-                .trim();
-            const text = rawText.slice(0, textLimit);
-            const textTruncated = rawText.length > textLimit;
-
-            // ── Inputs ──────────────────────────────────────────────────────
-            // Collected first so login fields get low, stable numbers.
-            const inputEls = Array.from(document.querySelectorAll('input, textarea, select'))
-                .filter(el => {
-                    const type = el.getAttribute('type') || '';
-                    return !['hidden', 'submit', 'button', 'reset', 'image'].includes(type)
-                        && isVisible(el);
-                })
-                .slice(0, 20);
-
-            // ── Buttons ─────────────────────────────────────────────────────
-            const buttonEls = Array.from(document.querySelectorAll(
-                'button, input[type=submit], input[type=button], [role=button]'
-            ))
-                .filter(isVisible)
-                .map(el => ({
-                    el,
-                    text: (el.innerText || el.textContent || el.getAttribute('value') || el.getAttribute('aria-label') || '')
-                        .trim().slice(0, 60),
-                }))
-                .filter(b => b.text.length > 0)
-                .slice(0, 25);
-
-            // ── Links ───────────────────────────────────────────────────────
-            const linkEls = Array.from(document.querySelectorAll('a[href]'))
-                .filter(a => {
-                    const href = a.getAttribute('href');
-                    const label = (a.innerText || a.textContent || '').trim();
-                    return label.length > 0
-                        && href
-                        && !href.startsWith('#')
-                        && !href.startsWith('javascript:')
-                        && isVisible(a);
-                })
-                .slice(0, linksLimit);
-
-            // Now assign gap-free refs in display order: inputs → buttons → links.
-            const inputs = inputEls.map(el => ({
-                ref: assignRef(el),
-                type: el.tagName.toLowerCase() === 'textarea'
-                    ? 'textarea'
-                    : el.tagName.toLowerCase() === 'select'
-                        ? 'select'
-                        : (el.getAttribute('type') || 'text'),
-                name: el.getAttribute('name') || el.getAttribute('id') || el.getAttribute('aria-label') || '',
-                placeholder: el.getAttribute('placeholder') || '',
-                // Never echo secrets into the agent's context (and from there
-                // into the DB and logs): show only that something is entered.
-                value: (el.getAttribute('type') || '').toLowerCase() === 'password'
-                    ? (el.value ? '••••••' : '')
-                    : (el.value || '').slice(0, 40),
-            }));
-
-            const buttons = buttonEls.map(b => ({
-                ref: assignRef(b.el),
-                text: b.text,
-            }));
-
-            const links = linkEls.map(a => {
-                const href = a.getAttribute('href');
-                let abs;
-                try {
-                    abs = href.startsWith('http') ? href : new URL(href, location.origin).href;
-                } catch (_) {
-                    abs = href;
-                }
-                return {
-                    ref: assignRef(a),
-                    text: (a.innerText || a.textContent || '').trim().slice(0, 80),
-                    url: abs,
-                };
-            });
-
-            return {
-                text,
-                textTruncated,
-                modalOpen,
-                links,
-                inputs,
-                buttons,
-                scrollY: Math.round(window.scrollY),
-                scrollHeight: Math.round(document.documentElement.scrollHeight),
-                viewportHeight: Math.round(window.innerHeight),
-            };
-        },
-        { textLimit: SNAPSHOT_TEXT_LIMIT, linksLimit: SNAPSHOT_LINKS_LIMIT }
-    );
+function bindPage(session, page) {
+    pageSessions.set(page, session);
+    page.on('response', (resp) => {
+        try {
+            const req = resp.request();
+            if (req.isNavigationRequest() && resp.frame() === page.mainFrame()) {
+                session.nav = { url: resp.url(), status: resp.status() };
+            }
+        } catch (_) { }
+    });
 }
 
 /**
- * Build a snapshot payload bundled with page title/url.
+ * Limits for this session: per-preset values sent by the app, env defaults.
+ */
+function limitsOf(session) {
+    const o = session?.options || {};
+    const int = (v, d, lo, hi) => {
+        const n = parseInt(v, 10);
+        return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+    };
+    return {
+        textLimit: int(o.textLimit, SNAPSHOT_TEXT_LIMIT, 500, 50000),
+        linksLimit: int(o.linksLimit, SNAPSHOT_LINKS_LIMIT, 5, 300),
+        buttonsLimit: 25,
+        inputsLimit: 25,
+    };
+}
+
+/**
+ * Build a snapshot payload bundled with page title/url/status.
  *
  * @param {import('playwright').Page} page
+ * @param {{ textOffset?: number|null, textOnly?: boolean }} [opts]
  * @returns {Promise<object>}
  */
-async function snapshotWithMeta(page) {
+async function snapshotWithMeta(page, opts = {}) {
+    const session = pageSessions.get(page);
     const title = await page.title();
     const url = page.url();
-    const snapshot = await buildSnapshot(page);
-    return { title, url, ...snapshot };
+    const snapshot = await page.evaluate(pageSnapshot, {
+        ...limitsOf(session),
+        textOffset: opts.textOffset ?? null,
+        textOnly: !!opts.textOnly,
+    });
+
+    if (session) session.textCursor = snapshot.textEnd;
+
+    const status = session?.nav && session.nav.url === url ? session.nav.status : null;
+    return { title, url, ...(status ? { status } : {}), ...snapshot };
 }
 
 // ── Selector resolution (numbered handle OR raw selector/text) ────────────────
@@ -584,6 +465,19 @@ const actions = {
 
         const { locator } = resolveTarget(page, selector);
 
+        const kind = await locator.evaluate(el => {
+            const t = (el.getAttribute('type') || '').toLowerCase();
+            if (el.tagName === 'SELECT') return 'select';
+            if (el.tagName === 'INPUT' && (t === 'checkbox' || t === 'radio')) return 'toggle';
+            return 'text';
+        }, null, { timeout }).catch(() => 'text');
+        if (kind === 'select') {
+            return actions.select(page, { selector, value: text, timeout });
+        }
+        if (kind === 'toggle') {
+            throw new Error('this is a checkbox/radio — use check or uncheck instead of type');
+        }
+
         await locator.click({ timeout });
         const secret = await locator.evaluate(el =>
             (el.getAttribute('type') || '').toLowerCase() === 'password'
@@ -643,9 +537,92 @@ const actions = {
      * Go back in browser history and return a snapshot.
      */
     async back(page, { timeout = 10000 }) {
-        await page.goBack({ timeout, waitUntil: 'domcontentloaded' }).catch(() => { });
+        let resp;
+        try {
+            resp = await page.goBack({ timeout, waitUntil: 'domcontentloaded' });
+        } catch (err) {
+            // A slow page after going back is still a page we can read.
+            if (!/timeout/i.test(String(err && err.message))) throw err;
+        }
         await page.waitForTimeout(300);
+        if (resp === null) {
+            return { navigated: 'nowhere — no earlier page in this tab', ...(await snapshotWithMeta(page)) };
+        }
         return { navigated: 'back', ...(await snapshotWithMeta(page)) };
+    },
+
+    /**
+     * Read the page text further without moving: part N, or — without a
+     * number — the text right after what was shown last.
+     */
+    async read(page, { part }, _sessionId, session) {
+        const { textLimit } = limitsOf(session);
+        const n = parseInt(part, 10);
+        const offset = Number.isFinite(n) && n > 0 ? (n - 1) * textLimit : (session?.textCursor || 0);
+        return await snapshotWithMeta(page, { textOffset: offset, textOnly: true });
+    },
+
+    /**
+     * Find text like Ctrl+F: scroll the nth match into view and return a
+     * snapshot from there, plus where else the text occurs.
+     */
+    async find(page, { query, nth = 1 }) {
+        if (!query || !String(query).trim()) throw new Error('query is required');
+        const n = Math.max(1, parseInt(nth, 10) || 1);
+        const res = await page.evaluate(pageFind, { query: String(query).trim(), nth: n });
+        await page.waitForTimeout(150);
+        return {
+            found: { query: String(query).trim(), nth: n, total: res.total, scrolled: res.found, snippets: res.snippets },
+            ...(await snapshotWithMeta(page)),
+        };
+    },
+
+    /**
+     * Choose an option in a <select> by its visible text (or value).
+     */
+    async select(page, { selector, value, timeout = 10000 }) {
+        if (!selector) throw new Error('selector is required');
+        if (value === undefined || value === '') throw new Error('option is required');
+        const { locator } = resolveTarget(page, selector);
+
+        const wanted = String(value).split(/\s*;\s*/).filter(Boolean);
+        try {
+            await locator.selectOption(wanted.map(label => ({ label })), { timeout });
+        } catch (_) {
+            try {
+                await locator.selectOption(wanted, { timeout });
+            } catch (err) {
+                const opts = await locator.evaluate(el => el.tagName === 'SELECT'
+                    ? Array.from(el.options).map(o => o.text.trim()).slice(0, 30) : null).catch(() => null);
+                if (!opts) throw new Error('this element is not a dropdown (select)');
+                throw new Error(`no option "${value}". Options: ${opts.join(' | ')}`);
+            }
+        }
+        await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => { });
+        await page.waitForTimeout(300);
+        return { selected: String(value), into: selector, ...(await snapshotWithMeta(page)) };
+    },
+
+    /**
+     * Tick or untick a checkbox / switch / radio.
+     */
+    async check(page, { selector, checked = true, timeout = 10000 }) {
+        if (!selector) throw new Error('selector is required');
+        const { locator } = resolveTarget(page, selector);
+        try {
+            await locator.setChecked(!!checked, { timeout: Math.min(timeout, 4000) });
+        } catch (err) {
+            // Custom checkboxes: the real input is hidden, its label is clickable.
+            const ok = await locator.evaluate((el, want) => {
+                const label = el.labels && el.labels[0];
+                if (!label || el.checked === want) return el.checked === want;
+                label.click();
+                return el.checked === want;
+            }, !!checked).catch(() => false);
+            if (!ok) throw err;
+        }
+        await page.waitForTimeout(250);
+        return { toggled: checked ? 'checked' : 'unchecked', into: selector, ...(await snapshotWithMeta(page)) };
     },
 
     /**
@@ -667,6 +644,18 @@ const actions = {
 // Actions that don't need a live browser page
 const PAGELESS_ACTIONS = new Set(['ping', 'close']);
 
+/**
+ * Playwright errors carry a multi-line "Call log" with ANSI colours — noise
+ * in the agent's context. Keep the first meaningful line.
+ */
+function agentError(err) {
+    const msg = String(err && err.message || err || 'unknown error')
+        .replace(/\u001b\[[0-9;]*m/g, '')
+        .split('\nCall log:')[0]
+        .trim();
+    return msg.replace(/^(locator|page|frame)\.\w+: /, '');
+}
+
 // ── HTTP API ─────────────────────────────────────────────────────────────────
 
 /**
@@ -675,7 +664,7 @@ const PAGELESS_ACTIONS = new Set(['ping', 'close']);
  * Body: { sessionId: string, action: string, args?: object }
  */
 app.post('/action', async (req, res) => {
-    const { sessionId, action, args = {}, policy } = req.body;
+    const { sessionId, action, args = {}, policy, options } = req.body;
 
     if (!sessionId) return res.status(400).json({ ok: false, error: 'sessionId is required' });
     if (!action) return res.status(400).json({ ok: false, error: 'action is required' });
@@ -698,6 +687,7 @@ app.post('/action', async (req, res) => {
             allowedDomains: Array.isArray(policy?.allowedDomains) ? policy.allowedDomains : [],
             blockedDomains: Array.isArray(policy?.blockedDomains) ? policy.blockedDomains : [],
         };
+        session.options = options && typeof options === 'object' ? options : {};
         session.blocked = [];
 
         let result = await handler(session.page, args, sessionId, session);
@@ -713,7 +703,7 @@ app.post('/action', async (req, res) => {
         return res.json({ ok: true, ...result, ...(blocked.length ? { blocked } : {}) });
     } catch (err) {
         console.error(`[error] ${sessionId}/${action}:`, err.message);
-        return res.json({ ok: false, error: err.message });
+        return res.json({ ok: false, error: agentError(err) });
     }
 });
 

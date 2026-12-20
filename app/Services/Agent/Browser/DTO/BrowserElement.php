@@ -20,6 +20,9 @@ final class BrowserElement
         public readonly ?string $type = null,        // inputs only (email/password/...)
         public readonly ?string $placeholder = null, // inputs only
         public readonly ?string $value = null,        // inputs only — what's currently entered
+        public readonly ?bool $checked = null,        // checkboxes / radios / switches
+        public readonly ?array $options = null,       // selects — option texts
+        public readonly bool $disabled = false,
     ) {
     }
 
@@ -44,8 +47,11 @@ final class BrowserElement
             ref:         (string) ($row['ref'] ?? ''),
             label:       (string) ($row['name'] ?? ''),
             type:        $row['type'] ?? 'text',
-            placeholder: $row['placeholder'] ?? null,
+            placeholder: ($row['placeholder'] ?? '') !== '' ? (string) $row['placeholder'] : null,
             value:       ($row['value'] ?? '') !== '' ? (string) $row['value'] : null,
+            checked:     isset($row['checked']) ? (bool) $row['checked'] : null,
+            options:     is_array($row['options'] ?? null) ? array_map('strval', $row['options']) : null,
+            disabled:    (bool) ($row['disabled'] ?? false),
         );
     }
 
@@ -55,8 +61,9 @@ final class BrowserElement
     public static function button(array $row): self
     {
         return new self(
-            ref:   (string) ($row['ref'] ?? ''),
-            label: (string) ($row['text'] ?? ''),
+            ref:      (string) ($row['ref'] ?? ''),
+            label:    (string) ($row['text'] ?? ''),
+            disabled: (bool) ($row['disabled'] ?? false),
         );
     }
 }

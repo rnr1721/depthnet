@@ -60,7 +60,7 @@ services:
       - mysql_data:/var/lib/mysql
       - ./docker/mysql/my.cnf:/etc/mysql/conf.d/custom.cnf:ro
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h127.0.0.1 -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent || exit 1"]
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=socket -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent || exit 1"]
       timeout: 20s
       retries: 15
       interval: 5s

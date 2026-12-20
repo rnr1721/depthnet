@@ -38,6 +38,7 @@ RUN apt-get update && apt-get install -y \
     lsb-release \
     libmagickwand-dev \
     imagemagick \
+    librsvg2-bin \
     && docker-php-ext-configure gd --with-jpeg --with-freetype --with-webp \
     && docker-php-ext-install pdo_mysql mbstring exif pcntl bcmath gd intl zip && rm -rf /var/lib/apt/lists/*
 

@@ -41,6 +41,7 @@ class BrowserServiceFactory
             'textLimit'  => (int) $context->get('text_limit', 0) ?: null,
             'linksLimit' => (int) $context->get('links_limit', 0) ?: null,
             'autoShot'   => $context->get('vision_mode', 'on_demand') === 'auto' ? true : null,
+            'allowEval'  => $context->get('allow_eval', false) ? true : null,
             'locale'     => trim((string) $context->get('locale', '')) ?: null,
             'timezone'   => trim((string) $context->get('timezone', '')) ?: null,
         ]);

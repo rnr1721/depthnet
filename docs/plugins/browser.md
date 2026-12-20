@@ -35,6 +35,9 @@ Enable the **Browser** plugin in your preset settings and configure:
 | **Allowed Domains** | Comma-separated whitelist. If set, only these domains (and their subdomains) can be visited. Leave empty to allow all. |
 | **Blocked Domains** | Comma-separated blacklist of domains (and their subdomains) the agent is not allowed to open. |
 | **Browser vision** | `Off`, `On demand` (default) or `Auto`. Needs the preset's [vision capability](../capabilities/vision.md). See [Seeing the page](#seeing-the-page). |
+| **Downloads go to** | `Sandbox` (default: `~/downloads` of the preset's sandbox; documents when it has none) or `Documents` (indexed for RAG). The agent can choose per download. |
+| **Developer tools** | `source`, `html`, `console`, `network` — read-only. On by default. |
+| **Allow JavaScript eval** | `eval` runs JavaScript inside pages. Off by default — see [Developer tools](#developer-tools). |
 | **Search Engine** | Where `search` types its queries: Google, Bing, DuckDuckGo, Brave, or **Custom**. |
 | **Custom search page** | For Custom: any page with a search box — a site's own search, a SearXNG instance, an intranet search (internal hosts need `BROWSER_PRIVATE_ALLOWLIST`). |
 | **Browser language** | Language reported to sites (`Accept-Language`, `navigator.languages`), e.g. `uk-UA`. Empty = `BROWSER_LOCALE` (default `en-US`). |
@@ -115,6 +118,13 @@ Elements are referenced by their **number** from the snapshot (preferred). A CSS
 | `[browser back][/browser]` | Navigate back |
 | `[browser screenshot][/browser]` | Screenshot of what is on screen with the element numbers drawn on; `screenshot full` takes the whole page (cut at 6000 px). Not available when vision is off |
 | `[browser look]4[/browser]` | Show image or element 4 — an image in its original size, anything else (canvas, chart, a block of the page) as a picture of the element |
+| `[browser download]5[/browser]` | Download link or image 5, or a URL. `5 \| documents`, `5 \| sandbox`, `5 \| sandbox:reports/q4.pdf` choose where it goes. A click that starts a download saves the file too |
+| `[browser upload]3 \| ~/files/cv.pdf[/browser]` | Put a file into file field 3 — or into the file dialog button 3 opens. From the sandbox (path relative to its home) or documents (`doc:12`); several with `;` |
+| `[browser source][/browser]` | The page's HTML as the browser has it now (after scripts), in parts: `source 2` |
+| `[browser html]4[/browser]` | outerHTML of element 4 |
+| `[browser console][/browser]` | Console messages and JS errors of the current page; `console errors` for errors only |
+| `[browser network][/browser]` | Recent requests of the current page: method, status, type, URL. `network failed`, `network xhr`, `network doc`, or a part of the URL |
+| `[browser eval]document.title[/browser]` | Run JavaScript in the page and get the value back as JSON (only with **Allow JavaScript eval**) |
 | `[browser tabs][/browser]` | List the open tabs |
 | `[browser tab]2[/browser]` | Switch to tab 2. `tab close` closes the active tab, `tab close 2` closes tab 2 |
 | `[browser close][/browser]` | Close the browser session **and forget its logins** |
@@ -184,6 +194,43 @@ The browser also no longer gives itself away on the first request:
 
 This removes obvious tells; it is not a promise to get past bot protection. When a
 site asks for a captcha, the agent is told not to solve or bypass it (see the skill).
+
+## Files
+
+**Downloads.** A click on a download link, a server sending `Content-Disposition:
+attachment`, or the `download` command: the file is fetched with the session's own
+cookies, behind the network guard and the domain policy (redirects are followed hop
+by hop and each hop is checked), and put where the preset wants it:
+
+- **Sandbox** — `~/downloads/<name>`, numbered when the name is taken
+  (`report (2).pdf`), or the path the agent gave. Paths are relative to the sandbox
+  home; absolute paths and `..` are refused. Works with Docker and SSH sandboxes alike.
+- **Documents** — stored like an uploaded document and processed (text extraction,
+  chunks, embeddings), so RAG finds it and the `documents` tool can show it.
+
+The result says where each file went: `📥 Saved report.pdf (1.2 MB) to the sandbox:
+~/downloads/report.pdf`. Files wait in the browser-service only until the app picks
+them up (at most an hour). `BROWSER_DOWNLOAD_MAX_MB` caps a single file (default 100).
+
+**Uploads.** `upload 3 | ~/files/cv.pdf` puts a sandbox file into file field 3;
+`doc:12` takes document 12. Many sites hide the real file field behind a button —
+give the button's number, and the browser answers the file dialog it opens. Up to
+25 MB per call.
+
+## Developer tools
+
+Agents reach for these when the snapshot isn't enough — a page that renders nothing,
+a form that fails silently, data that lives in the page's scripts:
+
+- `source` and `html N` — the HTML as the browser has it now, after scripts ran.
+- `console` — messages and uncaught errors of the current page (like DevTools
+  without "preserve log").
+- `network` — the page's requests with status codes: an API answering 500, a
+  resource blocked by policy.
+- `eval` — runs JavaScript in the page. It is off by default and lives in the plugin
+  settings: code there acts as the logged-in user of that site — it can read what the
+  page can read and press anything. The network guard still applies to everything it
+  fetches.
 
 ## Network safety
 

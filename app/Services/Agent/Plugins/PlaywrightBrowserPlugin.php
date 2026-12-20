@@ -4,6 +4,7 @@ namespace App\Services\Agent\Plugins;
 
 use App\Contracts\Agent\Browser\BrowserServiceInterface;
 use App\Contracts\Agent\CommandPluginInterface;
+use App\Services\Agent\Browser\BrowserFileBridge;
 use App\Services\Agent\Browser\BrowserServiceFactory;
 use App\Services\Agent\Browser\DomainList;
 use App\Services\Agent\Browser\DTO\BrowserResult;
@@ -43,6 +44,14 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         'custom'     => ['label' => 'Custom search page (below)'],
     ];
 
+    /** Upload limit for one call (all files together). */
+    private const UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+    private const DOWNLOAD_TARGETS = [
+        'sandbox'   => 'Sandbox (~/downloads) — falls back to documents without a sandbox',
+        'documents' => 'Documents (indexed for RAG)',
+    ];
+
     private const VISION_MODES = [
         'off'       => 'Off',
         'on_demand' => 'On demand — screenshot and look commands',
@@ -60,6 +69,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         protected BrowserServiceFactory $serviceFactory,
         protected VisionServiceInterface $vision,
         protected NativeImageIntake $nativeImages,
+        protected BrowserFileBridge $files,
     ) {
     }
 
@@ -102,6 +112,10 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'Find on page:       [browser find]delivery terms[/browser]   (like Ctrl+F; "text | 2" for the 2nd match)',
             'Go back:            [browser back][/browser]',
             ...$this->visionInstructions($config),
+            'Download:           [browser download]5[/browser]   (link/image 5, or a URL; clicks on download links save too)',
+            '                    [browser download]5 | documents[/browser]   [browser download]5 | sandbox:reports/q4.pdf[/browser]',
+            'Upload into field:  [browser upload]3 | ~/files/cv.pdf[/browser]   (sandbox path, or doc:12 for a document)',
+            ...$this->devtoolsInstructions($config),
             'Tabs:               [browser tabs][/browser]   (list)   [browser tab]1[/browser]   (switch)   [browser tab]close 2[/browser]',
             'Close session:      [browser close][/browser]   (also logs out of every site)',
             '',
@@ -117,6 +131,13 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $methods = ['open', 'search', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'tabs', 'tab', 'close'];
         if ($this->visionMode($config) !== 'off') {
             array_splice($methods, 2, 0, ['screenshot', 'look']);
+        }
+        array_push($methods, 'download', 'upload');
+        if ($this->devtoolsOn($config)) {
+            array_push($methods, 'source', 'html', 'console', 'network');
+        }
+        if ($this->evalOn($config)) {
+            $methods[] = 'eval';
         }
         $contentParts = [
             'Argument depends on method.',
@@ -136,6 +157,15 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             ...($this->visionMode($config) !== 'off' ? [
                 'screenshot: empty = what is on screen, "full" = the whole page; element numbers are drawn on the picture.',
                 'look: element or image NUMBER — shows you that picture (an image in its original size) or element.',
+            ] : []),
+            'download: link or image NUMBER, or a URL; optionally "| documents" or "| sandbox:path/in/home". Downloads also happen when a click starts one.',
+            'upload: "NUMBER | ~/path/in/sandbox" or "NUMBER | doc:ID" — the file field (or the button that opens a file dialog); several files with ";".',
+            ...($this->devtoolsOn($config) ? [
+                'source: page HTML as the browser has it now; a number = that part. html: outerHTML of element NUMBER.',
+                'console: console messages and JS errors ("errors" for errors only). network: recent requests ("failed", "xhr", "doc" or a URL part).',
+            ] : []),
+            ...($this->evalOn($config) ? [
+                'eval: JavaScript run in the page; an expression returns its value, statements may use return; await works.',
             ] : []),
             'tabs: leave empty — lists open tabs. tab: "2" switches to tab 2, "close" closes the active tab, "close 2" closes tab 2.',
             'back: leave empty. close: leave empty — ends the session and logs out of every site.',
@@ -274,6 +304,31 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 'value'       => 'on_demand',
                 'required'    => false,
             ],
+            'download_target' => [
+                'type'        => 'select',
+                'label'       => 'Downloads go to',
+                'description' => 'Where downloaded files are saved. The agent can name another place per download.',
+                'options'     => self::DOWNLOAD_TARGETS,
+                'value'       => 'sandbox',
+                'required'    => false,
+            ],
+            'devtools' => [
+                'type'        => 'checkbox',
+                'label'       => 'Developer tools',
+                'description' => 'source, html, console and network — read-only views of the page agents reach for '
+                    . 'when the snapshot is not enough.',
+                'value'       => true,
+                'required'    => false,
+            ],
+            'allow_eval' => [
+                'type'        => 'checkbox',
+                'label'       => 'Allow JavaScript eval',
+                'description' => 'Lets the agent run JavaScript inside pages: powerful for scraping and debugging, '
+                    . 'and it acts as the logged-in user (it can read what the page can and click anything). '
+                    . 'The network guard still applies. Off by default.',
+                'value'       => false,
+                'required'    => false,
+            ],
             'search_engine' => [
                 'type'        => 'select',
                 'label'       => 'Search Engine',
@@ -319,6 +374,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'text_limit'      => 3000,
             'links_limit'     => 30,
             'vision_mode'     => 'on_demand',
+            'download_target' => 'sandbox',
+            'devtools'        => true,
+            'allow_eval'      => false,
             'allowed_domains' => '',
             'blocked_domains' => '',
             'search_engine'   => 'google',
@@ -600,6 +658,113 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return $this->out($context, $this->service($context)->look($this->sessionId($context), $target));
     }
 
+    // ── Files ─────────────────────────────────────────────────────────────
+
+    /**
+     * "5" / "https://…" [ "| documents" | "| sandbox" | "| sandbox:path" ]
+     */
+    public function download(string $content, PluginExecutionContext $context): string
+    {
+        $parts = array_map('trim', explode('|', trim($content), 2));
+        $target = $parts[0] ?? '';
+        if ($target === '') {
+            return 'Error: give the number of a link or image, or a URL. Optionally "| documents" or "| sandbox:path".';
+        }
+
+        $dest = $this->parseDestination($parts[1] ?? '');
+        if (is_string($dest)) {
+            return 'Error: ' . $dest;
+        }
+
+        if (preg_match('#^https?://#i', $target) && !$this->isDomainAllowed($context, $target)) {
+            return 'Error: Domain not allowed by security policy.';
+        }
+
+        return $this->out($context, $this->service($context)->download($this->sessionId($context), $target), $dest);
+    }
+
+    /**
+     * "3 | ~/files/cv.pdf" or "3 | doc:12" (several: "a; b").
+     */
+    public function upload(string $content, PluginExecutionContext $context): string
+    {
+        $parts = array_map('trim', explode('|', trim($content), 2));
+        if (count($parts) < 2 || $parts[0] === '' || $parts[1] === '') {
+            return 'Error: expected "NUMBER | ~/path/in/sandbox" or "NUMBER | doc:ID".';
+        }
+
+        $files = [];
+        $budget = self::UPLOAD_MAX_BYTES;
+        try {
+            foreach (array_filter(array_map('trim', explode(';', $parts[1]))) as $ref) {
+                $file = $this->files->read($context->preset, $ref, $budget);
+                $budget -= strlen($file['bytes']);
+                $files[] = $file;
+            }
+        } catch (\Throwable $e) {
+            return 'Error: ' . $e->getMessage();
+        }
+
+        return $this->out($context, $this->service($context)->upload($this->sessionId($context), $parts[0], $files));
+    }
+
+    // ── Developer tools ───────────────────────────────────────────────────
+
+    public function source(string $content, PluginExecutionContext $context): string
+    {
+        if (!$this->devtoolsOn($context->config)) {
+            return 'Error: developer tools are off for this preset.';
+        }
+        $part = ctype_digit(trim($content)) ? max(1, (int) trim($content)) : 1;
+
+        return $this->out($context, $this->service($context)->source($this->sessionId($context), $part));
+    }
+
+    public function html(string $content, PluginExecutionContext $context): string
+    {
+        if (!$this->devtoolsOn($context->config)) {
+            return 'Error: developer tools are off for this preset.';
+        }
+        $target = trim($content);
+        if ($target === '') {
+            return 'Error: give the element number (or a CSS selector).';
+        }
+
+        return $this->out($context, $this->service($context)->html($this->sessionId($context), $target));
+    }
+
+    public function console(string $content, PluginExecutionContext $context): string
+    {
+        if (!$this->devtoolsOn($context->config)) {
+            return 'Error: developer tools are off for this preset.';
+        }
+        $errors = in_array(strtolower(trim($content)), ['errors', 'error'], true);
+
+        return $this->out($context, $this->service($context)->console($this->sessionId($context), $errors));
+    }
+
+    public function network(string $content, PluginExecutionContext $context): string
+    {
+        if (!$this->devtoolsOn($context->config)) {
+            return 'Error: developer tools are off for this preset.';
+        }
+
+        return $this->out($context, $this->service($context)->network($this->sessionId($context), trim($content)));
+    }
+
+    public function eval(string $content, PluginExecutionContext $context): string
+    {
+        if (!$this->evalOn($context->config)) {
+            return 'Error: JavaScript eval is off for this preset (browser plugin setting "Allow JavaScript eval").';
+        }
+        $code = trim($content);
+        if ($code === '') {
+            return 'Error: no code given.';
+        }
+
+        return $this->out($context, $this->service($context)->evaluate($this->sessionId($context), $code));
+    }
+
     public function tabs(string $content, PluginExecutionContext $context): string
     {
         return $this->out($context, $this->service($context)->tabs($this->sessionId($context)));
@@ -682,12 +847,137 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
      * Render a result for the agent and hand any screenshot / looked-at
      * picture to vision.
      */
-    private function out(PluginExecutionContext $context, BrowserResult $result): string
+    /**
+     * @param array{target: string, path: ?string}|null $dest where this call's downloads go
+     *        (null = the preset's "Downloads go to")
+     */
+    private function out(PluginExecutionContext $context, BrowserResult $result, ?array $dest = null): string
     {
         $text = $this->render($result);
         $seen = $result->ok ? $this->attachShot($result, $context) : '';
+        if ($seen !== '') {
+            $text .= "\n\n" . $seen;
+        }
 
-        return $seen !== '' ? $text . "\n\n" . $seen : $text;
+        if (!empty($result->downloads)) {
+            $text .= "\n\n" . $this->deliverDownloads($result->downloads, $context, $dest);
+        }
+
+        return $text;
+    }
+
+    /**
+     * Fetch each finished download from the service and put it where it
+     * belongs; one line per file.
+     */
+    private function deliverDownloads(array $downloads, PluginExecutionContext $context, ?array $dest): string
+    {
+        $preset = $context->preset;
+        $target = $dest['target'] ?? (string) $context->get('download_target', 'sandbox');
+        $path   = $dest['path'] ?? null;
+        $lines  = [];
+
+        foreach ($downloads as $i => $d) {
+            if (!empty($d['error'])) {
+                $lines[] = '📥 Download failed: ' . $d['error'];
+                continue;
+            }
+            $name = (string) ($d['name'] ?? 'download');
+            $size = $this->humanSize((int) ($d['size'] ?? 0));
+
+            $tmp = tempnam(sys_get_temp_dir(), 'dndl');
+            try {
+                if (!$this->service($context)->fetchDownload($this->sessionId($context), (string) ($d['id'] ?? ''), $tmp)) {
+                    $lines[] = "📥 {$name}: could not be fetched from the browser.";
+                    continue;
+                }
+
+                $useSandbox = $target === 'sandbox' && $this->files->hasSandbox($preset);
+                if ($useSandbox) {
+                    // A named file path applies to the first file; more files go next to it.
+                    $p = $path !== null && $i > 0 && !str_ends_with($path, '/') ? dirname($path) . '/' : $path;
+                    $where = $this->files->toSandbox($preset, $tmp, $name, $p === './' ? null : $p);
+                    $lines[] = "📥 Saved {$name} ({$size}) to the sandbox: {$where}";
+                } else {
+                    $file = $this->files->toDocuments($preset, $tmp, $name);
+                    $note = $target === 'sandbox' ? ' (this preset has no sandbox)' : '';
+                    $lines[] = "📥 Saved {$name} ({$size}) to documents{$note}: #{$file->id} — documents show {$file->id}";
+                }
+            } catch (\Throwable $e) {
+                $this->logger->warning('Browser download delivery failed: ' . $e->getMessage());
+                $lines[] = "📥 {$name}: could not be saved — " . $e->getMessage();
+            } finally {
+                @unlink($tmp);
+            }
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * "" → default; "documents"; "sandbox"; "sandbox:reports/q4.pdf".
+     *
+     * @return array{target: string, path: ?string}|string|null  string = error
+     */
+    private function parseDestination(string $raw): array|string|null
+    {
+        $raw = trim($raw);
+        if ($raw === '') {
+            return null;
+        }
+        if (in_array(strtolower($raw), ['documents', 'docs', 'document'], true)) {
+            return ['target' => 'documents', 'path' => null];
+        }
+        if (preg_match('/^sandbox(?::\s*(.+))?$/i', $raw, $m)) {
+            $path = isset($m[1]) ? trim($m[1]) : null;
+            if ($path !== null) {
+                try {
+                    $this->files->relativePath($path);
+                } catch (\Throwable $e) {
+                    return $e->getMessage();
+                }
+            }
+            return ['target' => 'sandbox', 'path' => $path];
+        }
+
+        return 'where to? use "documents", "sandbox" or "sandbox:path/in/home"';
+    }
+
+    private function humanSize(int $bytes): string
+    {
+        return match (true) {
+            $bytes >= 1048576 => round($bytes / 1048576, 1) . ' MB',
+            $bytes >= 1024    => round($bytes / 1024) . ' KB',
+            default           => $bytes . ' B',
+        };
+    }
+
+    private function devtoolsOn(array $config): bool
+    {
+        return (bool) ($config['devtools'] ?? true);
+    }
+
+    private function evalOn(array $config): bool
+    {
+        return (bool) ($config['allow_eval'] ?? false);
+    }
+
+    /**
+     * @return string[]
+     */
+    private function devtoolsInstructions(array $config): array
+    {
+        if (!$this->devtoolsOn($config)) {
+            return [];
+        }
+        $lines = [
+            'Developer tools:    [browser source][/browser]   [browser html]4[/browser]   [browser console][/browser]   [browser network]failed[/browser]',
+        ];
+        if ($this->evalOn($config)) {
+            $lines[] = 'Run JavaScript:     [browser eval]document.querySelectorAll("table tr").length[/browser]';
+        }
+
+        return $lines;
     }
 
     /**
@@ -1074,6 +1364,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             '  browser scroll 500',
             '  browser read               (more page text)',
             '  browser screenshot [full]  /  browser look 4',
+            '  browser download 5 [| documents | sandbox:path]',
+            '  browser upload 3 | ~/files/cv.pdf   (or doc:12)',
+            '  browser source / html 4 / console / network',
             '  browser find text',
             '  browser back',
             '  browser tabs / tab 2 / tab close 2',

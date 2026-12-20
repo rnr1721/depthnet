@@ -30,6 +30,7 @@ final class BrowserResult
         public readonly ?array $image = null,
         public readonly array $notes = [],
         public readonly ?array $shot = null,
+        public readonly array $downloads = [],
     ) {
     }
 
@@ -39,9 +40,13 @@ final class BrowserResult
      *
      * @param string[] $notes
      */
-    public function withExtras(array $blocked, ?array $image, array $notes = [], ?array $shot = null): self
+    /**
+     * @param array<int, array{id?: string, name?: string, size?: int, error?: string}> $downloads
+     *        files the action downloaded (waiting in the browser-service to be fetched)
+     */
+    public function withExtras(array $blocked, ?array $image, array $notes = [], ?array $shot = null, array $downloads = []): self
     {
-        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image, $notes, $shot);
+        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image, $notes, $shot, $downloads);
     }
 
     /**

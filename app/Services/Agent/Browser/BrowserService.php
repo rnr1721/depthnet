@@ -118,6 +118,64 @@ class BrowserService implements BrowserServiceInterface
         return $this->dispatch($sessionId, 'look', ['selector' => $target]);
     }
 
+    public function source(string $sessionId, int $part = 1): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'source', ['part' => max(1, $part)]);
+    }
+
+    public function html(string $sessionId, string $target): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'html', ['selector' => $target]);
+    }
+
+    public function console(string $sessionId, bool $errorsOnly = false): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'console', $errorsOnly ? ['errorsOnly' => true] : []);
+    }
+
+    public function network(string $sessionId, string $filter = ''): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'network', $filter !== '' ? ['filter' => $filter] : []);
+    }
+
+    public function evaluate(string $sessionId, string $code): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'eval', ['code' => $code]);
+    }
+
+    public function download(string $sessionId, string $targetOrUrl): BrowserResult
+    {
+        $arg = preg_match('#^https?://#i', $targetOrUrl) ? ['url' => $targetOrUrl] : ['selector' => $targetOrUrl];
+
+        return $this->dispatch($sessionId, 'download', $arg);
+    }
+
+    public function upload(string $sessionId, string $target, array $files): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'upload', [
+            'selector' => $target,
+            'files'    => array_map(fn (array $f) => [
+                'name'   => $f['name'],
+                'mime'   => $f['mime'],
+                'base64' => base64_encode($f['bytes']),
+            ], $files),
+        ]);
+    }
+
+    public function fetchDownload(string $sessionId, string $id, string $localFile): bool
+    {
+        try {
+            $response = $this->http->timeout(max($this->timeout, 120))
+                ->sink($localFile)
+                ->get($this->serviceUrl . '/download/' . rawurlencode($sessionId) . '/' . rawurlencode($id));
+
+            return $response->successful();
+        } catch (\Throwable $e) {
+            $this->logger->warning('BrowserService::fetchDownload failed: ' . $e->getMessage());
+            return false;
+        }
+    }
+
     public function tabs(string $sessionId): BrowserResult
     {
         return $this->dispatch($sessionId, 'tabs');
@@ -159,7 +217,7 @@ class BrowserService implements BrowserServiceInterface
                 ->post($this->serviceUrl . '/action', [
                     'sessionId' => $sessionId,
                     'action'    => $action,
-                    'args'      => $args,
+                    'args'      => (object) $args,
                     'policy'    => [
                         'allowedDomains' => array_values($this->policy['allowedDomains'] ?? []),
                         'blockedDomains' => array_values($this->policy['blockedDomains'] ?? []),
@@ -185,7 +243,9 @@ class BrowserService implements BrowserServiceInterface
 
             $shot = isset($data['shot']['mime'], $data['shot']['base64']) && is_array($data['shot']) ? $data['shot'] : null;
 
-            return $this->mapResult($action, $data)->withExtras($blocked, $image, $this->notes($data), $shot);
+            $downloads = array_values(array_filter((array) ($data['downloads'] ?? []), 'is_array'));
+
+            return $this->mapResult($action, $data)->withExtras($blocked, $image, $this->notes($data), $shot, $downloads);
         } catch (\Throwable $e) {
             $this->logger->error('BrowserService::dispatch error', [
                 'action'  => $action,
@@ -230,6 +290,9 @@ class BrowserService implements BrowserServiceInterface
                                             ? "Typed a secret value into {$data['into']}"
                                             : "Typed \"{$data['typed']}\" into {$data['into']}")
                                          . (!empty($data['submitted']) ? ' (submitted)' : ''),
+            isset($data['devtools'])  => $this->devtoolsText($data),
+            isset($data['uploaded'])  => 'Uploaded ' . implode(', ', (array) $data['uploaded']) . " into {$data['into']}",
+            isset($data['downloadRequested']) => "Downloaded {$data['downloadRequested']}",
             isset($data['searchFailed']) => 'Could not search: ' . $data['searchFailed'],
             isset($data['searched'])  => "Searched {$data['engine']} for \"{$data['searched']}\"",
             isset($data['tabs'])      => $this->tabsList((array) $data['tabs']),
@@ -271,6 +334,68 @@ class BrowserService implements BrowserServiceInterface
         }
 
         return $notes;
+    }
+
+    /**
+     * source / html / eval → a fenced block with its part; console / network → lines.
+     */
+    protected function devtoolsText(array $data): string
+    {
+        $kind = (string) $data['devtools'];
+
+        if (in_array($kind, ['source', 'html', 'eval'], true)) {
+            $part  = (int) ($data['part'] ?? 1);
+            $parts = (int) ($data['parts'] ?? 1);
+            $head  = match ($kind) {
+                'source' => 'Page source' . (isset($data['url']) ? " of {$data['url']}" : ''),
+                'html'   => "HTML of {$data['target']}",
+                default  => 'Result',
+            };
+            if ($parts > 1) {
+                $head .= $kind === 'source'
+                    ? " (part {$part} of {$parts}; source {$this->nextPart($part, $parts)})"
+                    : ' (cut — ' . (int) ($data['total'] ?? 0) . ' chars in all)';
+            }
+
+            return $head . ":\n```" . ($kind === 'eval' ? 'json' : 'html') . "\n" . ($data['body'] ?? '') . "\n```";
+        }
+
+        $entries = (array) ($data['entries'] ?? []);
+        $total   = (int) ($data['total'] ?? count($entries));
+
+        if ($kind === 'console') {
+            if (empty($entries)) {
+                return 'Console: no messages.';
+            }
+            $lines = ['Console (' . count($entries) . ($total > count($entries) ? " latest of {$total}" : '') . '):'];
+            foreach ($entries as $e) {
+                $type = (string) ($e['type'] ?? 'log');
+                $mark = in_array($type, ['error', 'pageerror'], true) ? '✖' : ($type === 'warning' ? '⚠' : '·');
+                $where = !empty($e['where']) ? '  (' . $e['where'] . ')' : '';
+                $lines[] = "  {$mark} {$type}: " . ($e['text'] ?? '') . $where;
+            }
+            return implode("\n", $lines);
+        }
+
+        if (empty($entries)) {
+            return 'Network: no matching requests.';
+        }
+        $lines = ['Network (' . count($entries) . ($total > count($entries) ? " latest of {$total}" : '') . '):'];
+        foreach ($entries as $e) {
+            $status = !empty($e['failed']) ? '✖ ' . $e['failed'] : (string) ($e['status'] ?? '—');
+            $url = (string) ($e['url'] ?? '');
+            if (mb_strlen($url) > 160) {
+                $url = mb_substr($url, 0, 157) . '…';
+            }
+            $lines[] = '  ' . ($e['method'] ?? 'GET') . ' ' . str_pad($status, 4) . ' ' . ($e['type'] ?? '') . '  ' . $url;
+        }
+
+        return implode("\n", $lines);
+    }
+
+    private function nextPart(int $part, int $parts): string
+    {
+        return $part < $parts ? (string) ($part + 1) . ' continues' : '1 starts over';
     }
 
     protected function tabsList(array $tabs): string

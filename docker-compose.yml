@@ -158,6 +158,7 @@ services:
       - BROWSER_STORAGE_DIR=/data/sessions
       - BROWSER_LOCALE=${BROWSER_LOCALE:-en-US}
       - BROWSER_TIMEZONE=${BROWSER_TIMEZONE:-UTC}
+      - BROWSER_DOWNLOAD_MAX_MB=${BROWSER_DOWNLOAD_MAX_MB:-100}
     networks:
       - depthnet
     restart: unless-stopped

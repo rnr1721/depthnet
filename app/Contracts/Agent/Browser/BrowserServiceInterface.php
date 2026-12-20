@@ -98,6 +98,34 @@ interface BrowserServiceInterface
      */
     public function look(string $sessionId, string $target): BrowserResult;
 
+    /** The page's current HTML, part N. */
+    public function source(string $sessionId, int $part = 1): BrowserResult;
+
+    /** outerHTML of one element. */
+    public function html(string $sessionId, string $target): BrowserResult;
+
+    /** Console messages and uncaught errors of the active tab. */
+    public function console(string $sessionId, bool $errorsOnly = false): BrowserResult;
+
+    /** Requests of the active tab; filter = URL substring, "failed", "xhr" or "doc". */
+    public function network(string $sessionId, string $filter = ''): BrowserResult;
+
+    /** Run JavaScript in the page (only when the preset allows it). */
+    public function evaluate(string $sessionId, string $code): BrowserResult;
+
+    /** Download a link/image by number, or a URL. */
+    public function download(string $sessionId, string $targetOrUrl): BrowserResult;
+
+    /**
+     * Put files into a file field / the file dialog an element opens.
+     *
+     * @param array<int, array{name: string, mime: string, bytes: string}> $files
+     */
+    public function upload(string $sessionId, string $target, array $files): BrowserResult;
+
+    /** Fetch a finished download into $localFile (removes it from the service). */
+    public function fetchDownload(string $sessionId, string $id, string $localFile): bool;
+
     /**
      * List the session's open tabs.
      */

@@ -1,13 +1,15 @@
 import express from 'express';
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { chromium } from 'playwright';
 import { createNetGuard } from './netguard.js';
 import { startGuardProxy } from './guardproxy.js';
 import { pageSnapshot, pageFind, drawMarks, removeMarks } from './snapshot.js';
 
 const app = express();
-app.use(express.json());
 
 const PORT = process.env.BROWSER_SERVICE_PORT || 3001;
 const SESSION_TTL = parseInt(process.env.SESSION_TTL || '3600') * 1000; // ms
@@ -20,6 +22,13 @@ const FULL_PAGE_MAX_HEIGHT = 6000; // px — a full-page screenshot is cut here
 const SHOT_QUALITY = 70;           // JPEG
 const STORAGE_DIR = process.env.BROWSER_STORAGE_DIR || '/data/sessions';
 const DEFAULT_LOCALE = process.env.BROWSER_LOCALE || 'en-US';
+const DOWNLOAD_DIR = process.env.BROWSER_DOWNLOAD_DIR || path.join(os.tmpdir(), 'dn-downloads');
+const DOWNLOAD_MAX_BYTES = Math.max(1, parseInt(process.env.BROWSER_DOWNLOAD_MAX_MB || '100', 10)) * 1024 * 1024;
+const DOWNLOAD_KEEP_MS = 60 * 60 * 1000; // files not picked up by the app within an hour are removed
+const LOG_LIMIT = 300;                   // console / network entries kept per tab
+
+// Uploads come as base64 in the action body.
+app.use(express.json({ limit: `${Math.ceil(DOWNLOAD_MAX_BYTES * 1.4 / 1048576) + 1}mb` }));
 const DEFAULT_TIMEZONE = process.env.BROWSER_TIMEZONE || process.env.TZ || 'UTC';
 const PERSIST = !/^(0|false|no)$/i.test(process.env.BROWSER_PERSIST_SESSIONS || 'true');
 
@@ -363,6 +372,9 @@ async function createSession(sessionId, wanted = {}) {
         restoreUrl: '',
         tabOpened: false,
         quietPages: 0,
+        downloads: new Map(),     // id → { id, name, file, size, at }
+        pendingDownloads: new Set(),
+        newDownloads: [],         // finished during the current action
     };
 
     // All traffic of this context goes through its own guard proxy (so blocks
@@ -373,6 +385,7 @@ async function createSession(sessionId, wanted = {}) {
         onBlock: (info) => session.blocked.push(info),
     });
 
+    session.id = sessionId;
     const browser = await getBrowser();
     const saved = await loadSession(sessionId);
     session.locale = wanted.locale || DEFAULT_LOCALE;
@@ -381,6 +394,7 @@ async function createSession(sessionId, wanted = {}) {
     let context;
     try {
         context = await browser.newContext({
+            acceptDownloads: true,
             userAgent: identity?.userAgent,
             viewport: { width: 1280, height: 720 },
             locale: session.locale,
@@ -459,6 +473,7 @@ async function closeSession(sessionId, opts = {}) {
         try {
             await session.proxy?.close();
         } catch (_) { }
+        for (const e of session.downloads?.values() || []) await fs.rm(e.file, { force: true }).catch(() => { });
         sessions.delete(sessionId);
         console.log(`[session] closed: ${sessionId} (total: ${sessions.size})`);
     }
@@ -545,8 +560,58 @@ function blockedSummary(session) {
 /** page → session, so helpers can reach per-session state (popups included). */
 const pageSessions = new WeakMap();
 
+const pageLogs = new WeakMap();
+
+function pushLog(list, entry) {
+    list.push(entry);
+    if (list.length > LOG_LIMIT) list.splice(0, list.length - LOG_LIMIT);
+}
+
+function logsOf(page) {
+    let l = pageLogs.get(page);
+    if (!l) {
+        l = { console: [], network: [], navStart: 0 };
+        pageLogs.set(page, l);
+    }
+    return l;
+}
+
 function bindPage(session, page) {
+    // context.on('page') also fires for pages we open ourselves — bind once.
+    if (pageSessions.has(page)) return;
     pageSessions.set(page, session);
+    const logs = logsOf(page);
+    // Like DevTools without "preserve log": show what belongs to the current page.
+    page.on('request', (req) => {
+        try {
+            if (req.isNavigationRequest() && req.frame() === page.mainFrame()) logs.navStart = Date.now();
+        } catch (_) { }
+    });
+    page.on('console', (msg) => {
+        const loc = msg.location();
+        pushLog(logs.console, {
+            at: Date.now(), type: msg.type(), text: String(msg.text()).slice(0, 1000),
+            where: loc?.url ? `${loc.url.split('?')[0]}:${loc.lineNumber ?? ''}` : '',
+        });
+    });
+    page.on('pageerror', (err) => {
+        pushLog(logs.console, { at: Date.now(), type: 'pageerror', text: String(err?.message || err).slice(0, 1000), where: '' });
+    });
+    page.on('requestfinished', async (req) => {
+        const resp = await req.response().catch(() => null);
+        pushLog(logs.network, {
+            at: Date.now(), method: req.method(), type: req.resourceType(), url: req.url(),
+            status: resp ? resp.status() : null,
+        });
+    });
+    page.on('requestfailed', (req) => {
+        const why = req.failure()?.errorText || 'failed';
+        pushLog(logs.network, {
+            at: Date.now(), method: req.method(), type: req.resourceType(), url: req.url(),
+            status: null, failed: why.includes('BLOCKED_BY_CLIENT') || why.includes('TUNNEL') ? 'blocked by policy' : why,
+        });
+    });
+    page.on('download', (d) => trackDownload(session, d));
     page.on('close', () => {
         if (session.page === page) {
             const pages = session.context?.pages() || [];
@@ -619,6 +684,134 @@ async function snapshotWithMeta(page, opts = {}) {
     const tabs = pages.length > 1 ? { tabCount: pages.length, tabActive: pages.indexOf(page) + 1 } : {};
     return { title, url, ...(status ? { status } : {}), ...tabs, ...snapshot };
 }
+
+/** Our numbering attributes are not part of the page. */
+const stripRefs = (html) => String(html).replace(/ data-dn-ref="\d+"/g, '');
+
+// ── Downloads ────────────────────────────────────────────────────────────────
+//
+// A download (a click on "Download", a Content-Disposition: attachment, the
+// download action) is saved here, inside this container, and reported with
+// the action that caused it. The app then fetches it over GET /download and
+// puts it where the preset wants it (sandbox or documents); fetching removes
+// it here. Nothing here is reachable from pages: the network guard keeps the
+// browser away from this service.
+
+const sanitizeName = (name) => {
+    const base = path.basename(String(name || 'download')).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_').trim();
+    return (base || 'download').slice(0, 180);
+};
+
+async function downloadDir(session) {
+    const dir = path.join(DOWNLOAD_DIR, safeId(session.id || 'session'));
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    return dir;
+}
+
+async function registerFile(session, name, writeTo) {
+    const id = 'd' + crypto.randomBytes(4).toString('hex');
+    const file = path.join(await downloadDir(session), id);
+    await writeTo(file);
+    const { size } = await fs.stat(file);
+    if (size > DOWNLOAD_MAX_BYTES) {
+        await fs.rm(file, { force: true });
+        throw new Error(`the file is larger than the ${Math.round(DOWNLOAD_MAX_BYTES / 1048576)} MB limit`);
+    }
+    const entry = { id, name: sanitizeName(name), file, size, at: Date.now() };
+    session.downloads.set(id, entry);
+    session.newDownloads.push({ id, name: entry.name, size });
+    return entry;
+}
+
+function trackDownload(session, download) {
+    const p = (async () => {
+        try {
+            await registerFile(session, download.suggestedFilename(), (file) => download.saveAs(file));
+        } catch (err) {
+            session.newDownloads.push({ error: `${sanitizeName(download.suggestedFilename())}: ${err.message}` });
+        }
+    })();
+    session.pendingDownloads.add(p);
+    p.finally(() => session.pendingDownloads.delete(p));
+}
+
+/** Wait (bounded) for downloads an action started. */
+async function settleDownloads(session, ms = 60000) {
+    if (!session.pendingDownloads.size) return;
+    await Promise.race([
+        Promise.allSettled([...session.pendingDownloads]),
+        new Promise(r => setTimeout(r, ms)),
+    ]);
+}
+
+function nameFromResponse(resp, url) {
+    const cd = resp.headers()['content-disposition'] || '';
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
+    if (m) {
+        try { return decodeURIComponent(m[1]); } catch (_) { return m[1]; }
+    }
+    try {
+        const last = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+        if (last) return last;
+    } catch (_) { }
+    const ext = { 'text/html': '.html', 'application/pdf': '.pdf', 'application/json': '.json', 'text/plain': '.txt' }[
+        (resp.headers()['content-type'] || '').split(';')[0].trim()] || '';
+    return 'download' + ext;
+}
+
+/**
+ * Fetch a URL as a file with the session's own request context: its cookies,
+ * its guard proxy (private networks stay closed). Unlike a tab, it gets the
+ * bytes the server sent — a PDF stays a PDF instead of the viewer's page.
+ * Redirects are followed by hand so each hop meets the domain policy too.
+ */
+async function downloadUrl(session, url) {
+    let current = url;
+    for (let hop = 0; hop < 10; hop++) {
+        const reason = netGuard.checkPolicy(current, session.policy);
+        if (reason) throw new Error(`blocked by policy: ${hostOf(current)} — ${reason}`);
+
+        const resp = await session.context.request.get(current, {
+            maxRedirects: 0,
+            timeout: 120000,
+            failOnStatusCode: false,
+            headers: { 'Accept-Language': acceptLanguage(session.locale) },
+        });
+
+        const status = resp.status();
+        if (status >= 300 && status < 400 && resp.headers()['location']) {
+            current = new URL(resp.headers()['location'], current).href;
+            await resp.dispose();
+            continue;
+        }
+        if (resp.headers()['x-dn-blocked'] || (status === 403 && /Blocked by the browser network policy/.test(
+            (await resp.text().catch(() => '')).slice(0, 200)))) {
+            throw new Error(`blocked by network policy: ${hostOf(current)}`);
+        }
+        if (status >= 400) throw new Error(`the server answered HTTP ${status}`);
+
+        const len = parseInt(resp.headers()['content-length'] || '0', 10);
+        if (len > DOWNLOAD_MAX_BYTES) {
+            throw new Error(`the file is larger than the ${Math.round(DOWNLOAD_MAX_BYTES / 1048576)} MB limit`);
+        }
+        const body = await resp.body();
+        return await registerFile(session, nameFromResponse(resp, current), (file) => fs.writeFile(file, body, { mode: 0o600 }));
+    }
+    throw new Error('too many redirects');
+}
+
+// Remove files nobody picked up.
+setInterval(async () => {
+    const now = Date.now();
+    for (const s of sessions.values()) {
+        for (const [id, e] of s.downloads) {
+            if (now - e.at > DOWNLOAD_KEEP_MS) {
+                await fs.rm(e.file, { force: true }).catch(() => { });
+                s.downloads.delete(id);
+            }
+        }
+    }
+}, 10 * 60_000);
 
 // ── Screenshots ──────────────────────────────────────────────────────────────
 
@@ -1136,6 +1329,165 @@ const actions = {
         return { looked: selector, lookLabel: info.label, shot };
     },
 
+    // ── DevTools ─────────────────────────────────────────────────────────────
+
+    /**
+     * The page's HTML as the browser has it now (after scripts), in parts.
+     */
+    async source(page, { part = 1 }, _sessionId, session) {
+        const size = Math.max(4000, limitsOf(session).textLimit * 2);
+        const html = stripRefs(await page.content());
+        const parts = Math.max(1, Math.ceil(html.length / size));
+        const n = Math.min(parts, Math.max(1, parseInt(part, 10) || 1));
+        return {
+            devtools: 'source',
+            body: html.slice((n - 1) * size, n * size),
+            part: n, parts, total: html.length,
+            title: await page.title().catch(() => ''), url: page.url(),
+        };
+    },
+
+    /**
+     * outerHTML of one element.
+     */
+    async html(page, { selector }, _sessionId, session) {
+        if (!selector) throw new Error('selector is required');
+        const { locator } = resolveTarget(page, selector);
+        const size = Math.max(4000, limitsOf(session).textLimit * 2);
+        const html = await locator.evaluate(el => {
+            const c = el.cloneNode(true);
+            c.removeAttribute?.('data-dn-ref');
+            c.querySelectorAll?.('[data-dn-ref]').forEach(n => n.removeAttribute('data-dn-ref'));
+            return c.outerHTML;
+        }, null, { timeout: 10000 });
+        return { devtools: 'html', target: selector, body: html.slice(0, size), total: html.length, part: 1, parts: html.length > size ? 2 : 1 };
+    },
+
+    /**
+     * Console messages and uncaught errors of the active tab.
+     */
+    async console(page, { errorsOnly = false }) {
+        const logs = logsOf(page);
+        const list = logs.console.filter(e => e.at >= logs.navStart
+            && (!errorsOnly || ['error', 'pageerror', 'warning'].includes(e.type)));
+        return { devtools: 'console', entries: list.slice(-50), total: list.length };
+    },
+
+    /**
+     * Requests of the active tab: method, type, status, URL. filter is a
+     * substring of the URL, or "failed" / "xhr" / "doc".
+     */
+    async network(page, { filter = '' }) {
+        const f = String(filter || '').trim().toLowerCase();
+        const logs = logsOf(page);
+        let list = logs.network.filter(e => e.at >= logs.navStart - 1000);
+        if (f === 'failed') list = list.filter(e => e.failed || (e.status && e.status >= 400));
+        else if (f === 'xhr') list = list.filter(e => ['xhr', 'fetch'].includes(e.type));
+        else if (f === 'doc') list = list.filter(e => e.type === 'document');
+        else if (f) list = list.filter(e => e.url.toLowerCase().includes(f));
+        return { devtools: 'network', entries: list.slice(-50), total: list.length };
+    },
+
+    /**
+     * Run JavaScript in the page — only when the preset allows it. An
+     * expression returns its value; statements may `return`. Promises are
+     * awaited. The value comes back as JSON (elements as their outerHTML).
+     */
+    async eval(page, { code }, _sessionId, session) {
+        if (!session.options.allowEval) {
+            throw new Error('eval is off for this preset (browser plugin setting "Allow JavaScript eval")');
+        }
+        const src = String(code || '').trim();
+        if (!src) throw new Error('code is required');
+
+        const wrap = (body) => `(async () => {
+            const __v = await (async () => { ${body} })();
+            const seen = new WeakSet();
+            const out = JSON.stringify(__v, (k, v) => {
+                if (v instanceof Element) return v.outerHTML.replace(/ data-dn-ref="\\d+"/g, '').slice(0, 2000);
+                if (v instanceof NodeList || v instanceof HTMLCollection) return Array.from(v).map(n => n.outerHTML?.slice(0, 500));
+                if (typeof v === 'function') return '[function]';
+                if (v && typeof v === 'object') { if (seen.has(v)) return '[circular]'; seen.add(v); }
+                return v;
+            }, 2);
+            return out === undefined ? 'undefined' : out;
+        })()`;
+
+        let value;
+        try {
+            value = await page.evaluate(wrap(`return (${src}
+);`));
+        } catch (err) {
+            if (!/SyntaxError|Unexpected token|missing \)/i.test(String(err?.message))) throw err;
+            value = await page.evaluate(wrap(src));
+        }
+        const text = String(value);
+        return { devtools: 'eval', body: text.slice(0, 8000), total: text.length, part: 1, parts: text.length > 8000 ? 2 : 1 };
+    },
+
+    // ── Files ────────────────────────────────────────────────────────────────
+
+    /**
+     * Download a link/image (by number) or a URL into the session's
+     * download area. The app picks it up from there.
+     */
+    async download(page, { selector, url }, _sessionId, session) {
+        let target = url ? String(url) : '';
+        let clickable = null;
+
+        if (!target && selector) {
+            const { locator } = resolveTarget(page, selector);
+            const href = await locator.evaluate(el => el.href || el.currentSrc || el.src || el.getAttribute('href') || '',
+                null, { timeout: 10000 });
+            if (/^https?:/i.test(href)) target = href;
+            else clickable = locator; // blob:/javascript:/a button — let the page start it
+        }
+
+        if (target) {
+            if (!/^https?:/i.test(target)) throw new Error('only http(s) addresses can be downloaded');
+            await downloadUrl(session, target);
+        } else if (clickable) {
+            const dl = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
+            await clickable.click({ timeout: 10000 });
+            if (!(await dl)) throw new Error('clicking it did not start a download');
+        } else {
+            throw new Error('give an element number or a URL');
+        }
+        await settleDownloads(session);
+        return { downloadRequested: selector || target };
+    },
+
+    /**
+     * Put files into a file field (by number) — or into the file dialog a
+     * button opens. files: [{ name, mime, base64 }].
+     */
+    async upload(page, { selector, files = [] }) {
+        if (!selector) throw new Error('selector is required');
+        if (!Array.isArray(files) || !files.length) throw new Error('no file to upload');
+        const payload = files.map(f => ({
+            name: sanitizeName(f.name), mimeType: f.mime || 'application/octet-stream',
+            buffer: Buffer.from(String(f.base64 || ''), 'base64'),
+        }));
+        const { locator } = resolveTarget(page, selector);
+        const isFileInput = await locator.evaluate(el => el.tagName === 'INPUT' && el.type === 'file', null, { timeout: 10000 })
+            .catch(() => false);
+
+        if (isFileInput) {
+            const multiple = await locator.evaluate(el => el.multiple).catch(() => true);
+            if (payload.length > 1 && !multiple) throw new Error('this field takes one file');
+            await locator.setInputFiles(payload, { timeout: 10000 });
+        } else {
+            const chooser = page.waitForEvent('filechooser', { timeout: 8000 }).catch(() => null);
+            await locator.click({ timeout: 10000 });
+            const fc = await chooser;
+            if (!fc) throw new Error('this element is not a file field and did not open a file dialog');
+            if (payload.length > 1 && !fc.isMultiple()) throw new Error('this field takes one file');
+            await fc.setFiles(payload);
+        }
+        await page.waitForTimeout(400);
+        return { uploaded: payload.map(p => p.name), into: selector, ...(await snapshotWithMeta(page)) };
+    },
+
     /**
      * List the open tabs of this session.
      */
@@ -1205,6 +1557,7 @@ function agentError(err) {
     const msg = String(err && err.message || err || 'unknown error')
         .replace(/\u001b\[[0-9;]*m/g, '')
         .split('\nCall log:')[0]
+        .split(/\n\s+at /)[0]          // a page's own stack trace (eval)
         .trim();
     return msg.replace(/^(locator|page|frame)\.\w+: /, '');
 }
@@ -1217,7 +1570,11 @@ function agentError(err) {
  * Body: { sessionId: string, action: string, args?: object }
  */
 app.post('/action', async (req, res) => {
-    const { sessionId, action, args = {}, policy, options } = req.body;
+    const { sessionId, action, policy, options } = req.body;
+    // PHP sends an empty array as []: an array's own methods (filter, find…)
+    // must never be read as arguments.
+    const raw = req.body.args;
+    const args = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 
     if (!sessionId) return res.status(400).json({ ok: false, error: 'sessionId is required' });
     if (!action) return res.status(400).json({ ok: false, error: 'action is required' });
@@ -1269,6 +1626,7 @@ async function runAction(sessionId, action, handler, args, policy, options) {
     session.options = options && typeof options === 'object' ? options : {};
     session.blocked = [];
     session.tabOpened = false;
+    session.newDownloads = [];
 
     // First action after a restore: go back to where the session was,
     // unless the agent is going somewhere else anyway.
@@ -1313,6 +1671,9 @@ async function runAction(sessionId, action, handler, args, policy, options) {
         result.shot = await captureShot(session.page, { full: false, marks: true }).catch(() => undefined);
     }
 
+    // A click that started a download: wait for it to finish and report it.
+    await settleDownloads(session);
+
     const blocked = blockedSummary(session);
     if (action !== 'close') await saveSession(sessionId, session);
 
@@ -1320,9 +1681,31 @@ async function runAction(sessionId, action, handler, args, policy, options) {
         ...result,
         ...(blocked.length ? { blocked } : {}),
         ...(restored ? { restored } : {}),
+        ...(session.newDownloads.length ? { downloads: session.newDownloads } : {}),
         ...(session.tabOpened && action !== 'tab' ? { tabOpened: true } : {}),
     };
 }
+
+/**
+ * GET /download/:sessionId/:id — the bytes of a finished download, once:
+ * the file is removed after it was sent.
+ */
+app.get('/download/:sessionId/:id', async (req, res) => {
+    const session = sessions.get(req.params.sessionId);
+    const entry = session?.downloads.get(req.params.id);
+    if (!entry) return res.status(404).json({ ok: false, error: 'no such download (it may have expired)' });
+
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(entry.size));
+    res.setHeader('X-DN-Filename', encodeURIComponent(entry.name));
+    const stream = createReadStream(entry.file);
+    stream.on('error', () => res.destroy());
+    stream.on('close', async () => {
+        session.downloads.delete(entry.id);
+        await fs.rm(entry.file, { force: true }).catch(() => { });
+    });
+    stream.pipe(res);
+});
 
 /**
  * GET /health

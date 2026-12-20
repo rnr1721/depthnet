@@ -399,4 +399,3 @@ class NovitaDrawProvider implements DrawProviderInterface
         throw new DrawFailure("Novita ({$label}) error {$status}: {$reason}." . ($detail !== '' ? " {$detail}" : ''));
     }
 }
-

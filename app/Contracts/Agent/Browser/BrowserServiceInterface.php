@@ -80,6 +80,16 @@ interface BrowserServiceInterface
     public function check(string $sessionId, string $target, bool $checked = true): BrowserResult;
 
     /**
+     * List the session's open tabs.
+     */
+    public function tabs(string $sessionId): BrowserResult;
+
+    /**
+     * Switch to tab N, or close it ($close; null index = the active tab).
+     */
+    public function tab(string $sessionId, ?int $index, bool $close = false): BrowserResult;
+
+    /**
      * Liveness check against the service.
      */
     public function ping(): bool;

@@ -37,6 +37,8 @@ final class BrowserSnapshot
         public readonly int $inputsTotal = 0,       // elements on the page; the lists hold the nearest ones
         public readonly int $buttonsTotal = 0,
         public readonly int $linksTotal = 0,
+        public readonly int $tabCount = 1,          // open tabs of the session
+        public readonly int $tabActive = 1,         // which of them this page is
     ) {
     }
 
@@ -68,6 +70,8 @@ final class BrowserSnapshot
             inputsTotal:    (int) ($data['inputsTotal'] ?? count($data['inputs'] ?? [])),
             buttonsTotal:   (int) ($data['buttonsTotal'] ?? count($data['buttons'] ?? [])),
             linksTotal:     (int) ($data['linksTotal'] ?? count($data['links'] ?? [])),
+            tabCount:       max(1, (int) ($data['tabCount'] ?? 1)),
+            tabActive:      max(1, (int) ($data['tabActive'] ?? 1)),
         );
     }
 

@@ -99,6 +99,19 @@ class BrowserService implements BrowserServiceInterface
         return $this->dispatch($sessionId, 'check', ['selector' => $target, 'checked' => $checked]);
     }
 
+    public function tabs(string $sessionId): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'tabs');
+    }
+
+    public function tab(string $sessionId, ?int $index, bool $close = false): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'tab', array_filter([
+            'index' => $index,
+            'close' => $close ?: null,
+        ], fn ($v) => $v !== null));
+    }
+
     public function ping(): bool
     {
         try {
@@ -151,7 +164,7 @@ class BrowserService implements BrowserServiceInterface
             ));
             $image = isset($data['image']['mime']) && is_array($data['image']) ? $data['image'] : null;
 
-            return $this->mapResult($action, $data)->withExtras($blocked, $image);
+            return $this->mapResult($action, $data)->withExtras($blocked, $image, $this->notes($data));
         } catch (\Throwable $e) {
             $this->logger->error('BrowserService::dispatch error', [
                 'action'  => $action,
@@ -196,6 +209,9 @@ class BrowserService implements BrowserServiceInterface
                                             ? "Typed a secret value into {$data['into']}"
                                             : "Typed \"{$data['typed']}\" into {$data['into']}")
                                          . (!empty($data['submitted']) ? ' (submitted)' : ''),
+            isset($data['tabs'])      => $this->tabsList((array) $data['tabs']),
+            isset($data['tabSwitched']) => "Switched to tab {$data['tabSwitched']}",
+            isset($data['tabClosed']) => "Closed tab {$data['tabClosed']}",
             isset($data['selected'])  => "Selected \"{$data['selected']}\" in {$data['into']}",
             isset($data['toggled'])   => ucfirst($data['toggled']) . ": {$data['into']}",
             isset($data['found'])     => $this->findLine((array) $data['found']),
@@ -206,6 +222,45 @@ class BrowserService implements BrowserServiceInterface
             isset($data['pong'])      => 'Browser service is online.',
             default                   => null,
         };
+    }
+
+    /**
+     * Notices about the session itself, shown above the page.
+     *
+     * @return string[]
+     */
+    protected function notes(array $data): array
+    {
+        $notes = [];
+
+        if (!empty($data['restored']) && is_string($data['restored'])) {
+            $notes[] = 'The browser session was reopened since your last step (after a restart or a long pause): '
+                . 'logins are kept, other tabs are not. Back on ' . $data['restored'] . '.';
+        }
+
+        if (!empty($data['tabOpened'])) {
+            $count  = (int) ($data['tabCount'] ?? 0);
+            $active = (int) ($data['tabActive'] ?? 0);
+            $where  = $count > 1 ? " (tab {$active} of {$count})" : '';
+            $notes[] = "A new tab opened and is now active{$where}. Earlier tabs stay open — `tabs` lists them, `tab N` switches.";
+        }
+
+        return $notes;
+    }
+
+    protected function tabsList(array $tabs): string
+    {
+        $lines = ['Open tabs:'];
+        foreach ($tabs as $t) {
+            if (!is_array($t)) {
+                continue;
+            }
+            $title = trim((string) ($t['title'] ?? '')) ?: '(no title)';
+            $lines[] = '  [' . (int) ($t['index'] ?? 0) . '] ' . $title . '  →  ' . ($t['url'] ?? '')
+                . (!empty($t['active']) ? '   ← active' : '');
+        }
+
+        return implode("\n", $lines);
     }
 
     /**

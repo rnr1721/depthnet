@@ -34,7 +34,8 @@ The browser is a real browser session that persists between cycles: open pages, 
 ## Forms and logins
 
 - Fill fields in order and submit with the last one, or press Enter.
-- The session remembers logins. Closing the session ends them — close it only when you are done with a site and no longer need to stay logged in.
+- The session remembers logins, also across browser restarts. `close` logs out of every site and forgets them — use it only when you are done and no longer need to stay logged in. To free a tab, close the tab instead.
+- A link or a "Sign in with…" button may open a new tab; the result says so and shows the new tab. When that flow is done, `tabs` lists what is open and `tab N` returns to where you were.
 - Do not copy passwords or other credentials into notes, memory or messages.
 
 ## Reading the web critically

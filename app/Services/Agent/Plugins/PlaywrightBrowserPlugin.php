@@ -95,8 +95,10 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'Read text further:  [browser read][/browser]   (next part of the page text, no element lists)   [browser read]3[/browser]   (part 3)',
             'Find on page:       [browser find]delivery terms[/browser]   (like Ctrl+F; "text | 2" for the 2nd match)',
             'Go back:            [browser back][/browser]',
-            'Close session:      [browser close][/browser]',
+            'Tabs:               [browser tabs][/browser]   (list)   [browser tab]1[/browser]   (switch)   [browser tab]close 2[/browser]',
+            'Close session:      [browser close][/browser]   (also logs out of every site)',
             '',
+            'The session (tabs, logins) persists between cycles and survives browser restarts.',
             'Tip: to log in, type into the email field, then the password field, then add | submit to the last one (or press Enter).',
         ]);
     }
@@ -106,7 +108,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $searchEnabled = (bool) ($config['enable_search'] ?? false);
         $engine = self::SEARCH_ENGINES[$config['search_engine'] ?? 'google']['label'] ?? 'Google';
 
-        $methods = ['open', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'close'];
+        $methods = ['open', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'tabs', 'tab', 'close'];
         if ($searchEnabled) {
             // place 'search' right after 'open'
             array_splice($methods, 1, 0, 'search');
@@ -129,7 +131,8 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'scroll: pixels to scroll, e.g. "500"; negative scrolls up. The snapshot text then starts at what is on screen.',
             'read: empty = the page text right after what was shown; a number = that part. Text only, no element lists.',
             'find: text to find on the page (like Ctrl+F); "text | 2" scrolls to the 2nd match.',
-            'back/close: leave empty.',
+            'tabs: leave empty — lists open tabs. tab: "2" switches to tab 2, "close" closes the active tab, "close 2" closes tab 2.',
+            'back: leave empty. close: leave empty — ends the session and logs out of every site.',
         ]);
 
         return [
@@ -179,7 +182,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function getSelfClosingTags(): array
     {
-        return ['snapshot', 'back', 'close', 'read'];
+        return ['snapshot', 'back', 'close', 'read', 'tabs'];
     }
 
     /**
@@ -498,6 +501,31 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return $this->render($this->service($context)->find($this->sessionId($context), $content, $nth));
     }
 
+    public function tabs(string $content, PluginExecutionContext $context): string
+    {
+        return $this->render($this->service($context)->tabs($this->sessionId($context)));
+    }
+
+    /**
+     * "2" → switch to tab 2; "close" → close the active tab; "close 2" → close tab 2.
+     */
+    public function tab(string $content, PluginExecutionContext $context): string
+    {
+        $content = strtolower(trim($content));
+
+        if (preg_match('/^close(?:\s+(\d+))?$/', $content, $m)) {
+            $index = isset($m[1]) ? (int) $m[1] : null;
+
+            return $this->render($this->service($context)->tab($this->sessionId($context), $index, true));
+        }
+
+        if (ctype_digit($content) && (int) $content > 0) {
+            return $this->render($this->service($context)->tab($this->sessionId($context), (int) $content));
+        }
+
+        return 'Error: expected a tab number ("2"), "close" or "close 2". `tabs` lists the open tabs.';
+    }
+
     public function back(string $content, PluginExecutionContext $context): string
     {
         return $this->render($this->service($context)->back($this->sessionId($context)));
@@ -558,6 +586,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         }
 
         $notice = $this->blockedNotice($result);
+        foreach ($result->notes as $note) {
+            $notice = 'ℹ️ ' . $note . "\n" . $notice;
+        }
 
         if ($result->hasSnapshot()) {
             $snapshot = $this->formatSnapshot($result->snapshot, $this->partSize);
@@ -598,6 +629,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
         $lines[] = '📄 ' . $s->title;
         $lines[] = '🔗 ' . $s->url . ($s->status !== null && $s->status >= 400 ? "  (HTTP {$s->status})" : '');
+        if ($s->tabCount > 1) {
+            $lines[] = "🗂 Tab {$s->tabActive} of {$s->tabCount}";
+        }
 
         if ($s->modalOpen && !$s->textOnly) {
             $lines[] = '⚠️  A dialog/modal is open. The elements below are inside it — act on them, or close the dialog to return to the page.';
@@ -808,7 +842,8 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             '  browser read               (more page text)',
             '  browser find text',
             '  browser back',
-            '  browser close',
+            '  browser tabs / tab 2 / tab close 2',
+            '  browser close              (ends the session, logs out)',
         ]));
     }
 

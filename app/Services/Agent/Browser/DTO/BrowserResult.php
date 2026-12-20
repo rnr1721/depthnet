@@ -28,15 +28,19 @@ final class BrowserResult
         public readonly ?string $error = null,
         public readonly array $blocked = [],
         public readonly ?array $image = null,
+        public readonly array $notes = [],
     ) {
     }
 
     /**
-     * Same result with guard/policy blocks and an opened image attached.
+     * Same result with guard/policy blocks, an opened image and notices
+     * about the session (restored, new tab) attached.
+     *
+     * @param string[] $notes
      */
-    public function withExtras(array $blocked, ?array $image): self
+    public function withExtras(array $blocked, ?array $image, array $notes = []): self
     {
-        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image);
+        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image, $notes);
     }
 
     /**

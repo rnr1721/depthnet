@@ -110,7 +110,9 @@ Elements are referenced by their **number** from the snapshot (preferred). A CSS
 | `[browser read][/browser]` | Next part of the page text — text only, no element lists. `[browser read]3[/browser]` reads part 3 |
 | `[browser find]delivery terms[/browser]` | Find text like Ctrl+F: scrolls to the match, lists where else it occurs. `text \| 2` goes to the 2nd match |
 | `[browser back][/browser]` | Navigate back |
-| `[browser close][/browser]` | Close the browser session |
+| `[browser tabs][/browser]` | List the open tabs |
+| `[browser tab]2[/browser]` | Switch to tab 2. `tab close` closes the active tab, `tab close 2` closes tab 2 |
+| `[browser close][/browser]` | Close the browser session **and forget its logins** |
 | `[browser search]query[/browser]` | Search the web (only when direct search is enabled) |
 
 The `type` command also accepts a legacy JSON form — `{"selector":"...","text":"...","submit":true}` — for backward compatibility, but the `number | text` pipe form is simpler and preferred.
@@ -179,11 +181,32 @@ When something was refused, the result says so in one line:
 - **Authenticated sessions**: log in once, then interact with pages behind the login across subsequent cycles
 - **Content management**: combined with DepthNet's memory layers and RAG, an agent can hold context about a site across visits — navigate an admin panel, recall what it did last time, and work as a persistent operator rather than a stateless one
 
+## Sessions, restarts and tabs
+
+All sessions live in **one Chromium process**, each in its own browser context — the
+same isolation (cookies, storage, cache) as a browser per preset, at a fraction of the
+memory.
+
+A session's cookies, localStorage and IndexedDB are saved after every action and when
+the service stops, in the `browser_data` volume. After a restart (a power cut, a
+redeploy) or after the session was closed for inactivity (TTL), the next action
+reopens it: logins are kept and the agent is back on the page it was on, with a line
+saying so. Other tabs are not reopened. Set `BROWSER_PERSIST_SESSIONS=false` to keep
+sessions in memory only. The saved files are as sensitive as the logins themselves.
+
+`close` is the agent's "log out of everything": it ends the session and deletes what
+was saved.
+
+New tabs and popups (`target=_blank`, OAuth "Sign in with…") become the active tab and
+the agent is told so; earlier tabs stay open. `tabs` lists them, `tab N` switches back,
+`tab close N` closes one. Snapshots show `🗂 Tab 2 of 3` while more than one is open.
+
+Actions of one session run one at a time, so two calls never fight over the same page.
+
 ## Notes
 
-- The browser session is tied to the preset and persists until explicitly closed with `[browser close]`, evicted after inactivity (TTL), or the service restarts.
+- The browser session is tied to the preset and persists across cycles and service restarts until explicitly closed with `[browser close]`.
 - The agent works with **element numbers**, which are assigned fresh on each snapshot. After the page changes, take a new snapshot before acting on numbers.
 - Typing uses real keystroke events, so React/Vue-controlled inputs and live-validating login forms register the input correctly.
-- New tabs/popups (e.g. OAuth "Sign in with…" flows) are followed automatically — the session switches to the newest tab.
 - For simple page reads without JavaScript requirements, a plain HTTP request via the Sandbox plugin's shell commands may be faster and lighter.
 - Domain allow/block lists are evaluated on every navigation — the agent receives an error or a `⛔` notice when a blocked or non-whitelisted domain is involved. Access control is the operator's responsibility: giving an agent a browser means letting it act on the web as a person would, so scope its domains and account access deliberately.

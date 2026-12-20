@@ -1,4 +1,6 @@
 import express from 'express';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { chromium } from 'playwright';
 import { createNetGuard } from './netguard.js';
 import { startGuardProxy } from './guardproxy.js';
@@ -14,6 +16,8 @@ const SNAPSHOT_TEXT_LIMIT = parseInt(process.env.SNAPSHOT_TEXT_LIMIT || '3000');
 const SNAPSHOT_LINKS_LIMIT = parseInt(process.env.SNAPSHOT_LINKS_LIMIT || '30');
 const EXECUTABLE_PATH = process.env.BROWSER_EXECUTABLE_PATH || undefined; // dev/testing only
 const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const STORAGE_DIR = process.env.BROWSER_STORAGE_DIR || '/data/sessions';
+const PERSIST = !/^(0|false|no)$/i.test(process.env.BROWSER_PERSIST_SESSIONS || 'true');
 
 // Service-level network policy — deliberately NOT per preset, so an agent
 // that can edit its own preset can't open the internal network for itself.
@@ -22,17 +26,145 @@ const netGuard = createNetGuard({
     privateAllowlist: (process.env.BROWSER_PRIVATE_ALLOWLIST || '').split(',').map(x => x.trim()).filter(Boolean),
 });
 
+// ── Shared browser ───────────────────────────────────────────────────────────
+//
+// One Chromium process; each session is a BrowserContext in it — the same
+// isolation (cookies, storage, cache) at a fraction of the memory of a
+// browser per session.
+
+let browserPromise = null;
+let fallbackProxy = null;
+
+/**
+ * The shared browser, (re)launched on demand.
+ *
+ * Its launch-level proxy is a guard proxy too: every context gets its own
+ * proxy, but should one ever be created without, it is still fail-closed.
+ *
+ * @returns {Promise<import('playwright').Browser>}
+ */
+async function getBrowser() {
+    if (browserPromise) {
+        const b = await browserPromise.catch(() => null);
+        if (b && b.isConnected()) return b;
+        browserPromise = null;
+    }
+
+    browserPromise = (async () => {
+        if (!fallbackProxy) fallbackProxy = await startGuardProxy(netGuard);
+        const browser = await chromium.launch({
+            headless: true,
+            executablePath: EXECUTABLE_PATH,
+            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+            proxy: { server: fallbackProxy.url, bypass: '<-loopback>' },
+            // We save every session on shutdown first, then close the browser
+            // ourselves — Playwright must not kill it on the same signal.
+            handleSIGTERM: false,
+            handleSIGINT: false,
+            handleSIGHUP: false,
+        });
+        browser.on('disconnected', () => {
+            console.log('[browser] disconnected — sessions will be restored from storage on next use');
+            browserPromise = null;
+            for (const s of sessions.values()) {
+                if (s.browser === browser) s.dead = true;
+            }
+        });
+        console.log('[browser] launched');
+        return browser;
+    })();
+
+    try {
+        return await browserPromise;
+    } catch (err) {
+        browserPromise = null;
+        throw err;
+    }
+}
+
+// ── Persistent sessions ──────────────────────────────────────────────────────
+//
+// Cookies, localStorage and IndexedDB of a session are saved after every
+// action and on TTL/eviction/shutdown, so logins survive a service restart
+// (a power cut, a redeploy). `close` forgets them on purpose — it is the
+// agent's "log out of everything".
+
+const safeId = (id) => String(id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+const statePath = (id) => path.join(STORAGE_DIR, safeId(id) + '.json');
+const metaPath = (id) => path.join(STORAGE_DIR, safeId(id) + '.meta.json');
+
+let persistReady = null;
+async function ensureStorageDir() {
+    if (!PERSIST) return false;
+    if (persistReady === null) {
+        persistReady = fs.mkdir(STORAGE_DIR, { recursive: true, mode: 0o700 })
+            .then(() => fs.access(STORAGE_DIR, fs.constants.W_OK))
+            .then(() => true)
+            .catch((err) => {
+                console.warn(`[storage] ${STORAGE_DIR} not writable, sessions won't persist: ${err.message}`);
+                return false;
+            });
+    }
+    return persistReady;
+}
+
+async function writeAtomic(file, data) {
+    const tmp = file + '.tmp';
+    await fs.writeFile(tmp, data, { mode: 0o600 });
+    await fs.rename(tmp, file);
+}
+
+/**
+ * Save a session's storage and where it was.
+ *
+ * @param {string} sessionId
+ * @param {Session} session
+ */
+async function saveSession(sessionId, session) {
+    if (!(await ensureStorageDir()) || !session?.context || session.dead) return;
+    try {
+        const state = await session.context.storageState({ indexedDB: true });
+        await writeAtomic(statePath(sessionId), JSON.stringify(state));
+        const url = session.page && !session.page.isClosed() ? session.page.url() : '';
+        const meta = { url: /^https?:/.test(url) ? url : '', savedAt: new Date().toISOString() };
+        await writeAtomic(metaPath(sessionId), JSON.stringify(meta));
+    } catch (err) {
+        console.warn(`[storage] save failed for ${sessionId}: ${err.message}`);
+    }
+}
+
+async function loadSession(sessionId) {
+    if (!(await ensureStorageDir())) return { state: undefined, url: '' };
+    let state;
+    let url = '';
+    try {
+        state = JSON.parse(await fs.readFile(statePath(sessionId), 'utf8'));
+    } catch (_) { }
+    try {
+        url = JSON.parse(await fs.readFile(metaPath(sessionId), 'utf8')).url || '';
+    } catch (_) { }
+    return { state, url };
+}
+
+async function forgetSession(sessionId) {
+    await fs.rm(statePath(sessionId), { force: true }).catch(() => { });
+    await fs.rm(metaPath(sessionId), { force: true }).catch(() => { });
+}
+
 // ── Session storage ──────────────────────────────────────────────────────────
 
 /**
  * @typedef {Object} Session
  * @property {import('playwright').Browser} browser
  * @property {import('playwright').BrowserContext} context
- * @property {import('playwright').Page} page    // currently active page (may switch on popups)
+ * @property {import('playwright').Page} page    // the active tab
  * @property {number} lastUsed
+ * @property {boolean} dead                       // the browser went away under it
  * @property {{ allowedDomains: string[], blockedDomains: string[] }} policy  // preset domain policy, refreshed on every action
  * @property {Array<{ host: string, reason: string }>} blocked              // hosts refused during the current action
  * @property {{ url: string, close: () => Promise<void> }} proxy           // per-context guard proxy
+ * @property {string} restoreUrl                  // page to reopen after a restore, once
+ * @property {boolean} tabOpened                  // a new tab opened during the current action
  */
 
 /**
@@ -42,24 +174,47 @@ const sessions = new Map();
 
 /**
  * In-flight session creation locks. Prevents a race where two concurrent
- * requests for the same sessionId both miss the cache and each spin up a
- * browser (leaking one). Keyed by sessionId → Promise<Session>.
+ * requests for the same sessionId both miss the cache and each build a
+ * context (leaking one). Keyed by sessionId → Promise<Session>.
  *
  * @type {Map<string, Promise<Session>>}
  */
 const creating = new Map();
 
 /**
- * Whether a session is alive and usable.
+ * Per-session action queue: actions of one session run one at a time, so
+ * two calls never fight over the same page (and TTL cleanup never closes a
+ * session mid-action).
+ *
+ * @type {Map<string, Promise<unknown>>}
+ */
+const locks = new Map();
+
+function runExclusive(sessionId, fn) {
+    const prev = locks.get(sessionId) || Promise.resolve();
+    const run = prev.catch(() => { }).then(fn);
+    const tail = run.catch(() => { });
+    locks.set(sessionId, tail);
+    tail.then(() => {
+        if (locks.get(sessionId) === tail) locks.delete(sessionId);
+    });
+    return run;
+}
+
+/**
+ * Whether a session is alive and usable. A closed active tab is replaced
+ * by the last remaining one.
  *
  * @param {Session} session
  * @returns {boolean}
  */
 function isSessionAlive(session) {
-    return session
-        && session.browser.isConnected()
-        && session.page
-        && !session.page.isClosed();
+    if (!session || session.dead || !session.browser?.isConnected() || !session.context) return false;
+    if (session.page && !session.page.isClosed()) return true;
+    const pages = session.context.pages();
+    if (!pages.length) return false;
+    session.page = pages[pages.length - 1];
+    return true;
 }
 
 /**
@@ -76,9 +231,9 @@ async function getSession(sessionId) {
             session.lastUsed = Date.now();
             return session;
         }
-        // Dead session (crashed/closed page) → tear down and recreate
+        // Dead session (crashed browser / all tabs closed) → rebuild from storage
         console.log(`[session] stale session detected, recreating: ${sessionId}`);
-        await closeSession(sessionId);
+        await closeSession(sessionId, { save: !session.dead });
     }
 
     // Creation already in flight for this id → await the same promise
@@ -98,7 +253,8 @@ async function getSession(sessionId) {
 }
 
 /**
- * Actually launch a browser and build a session.
+ * Build a session: a context in the shared browser, restored from storage
+ * when there is one.
  *
  * @param {string} sessionId
  * @returns {Promise<Session>}
@@ -110,32 +266,40 @@ async function createSession(sessionId) {
 
     const session = {
         browser: null, context: null, page: null, lastUsed: Date.now(),
+        dead: false,
         policy: { allowedDomains: [], blockedDomains: [] },
         options: {},
         blocked: [],
         nav: null,
         textCursor: 0,
         proxy: null,
+        restoreUrl: '',
+        tabOpened: false,
     };
 
-    // All traffic of this context goes through the guard proxy. "<-loopback>"
-    // removes Chromium's implicit proxy bypass for localhost, which would
-    // otherwise let a page reach this service's own API and other proxies.
+    // All traffic of this context goes through its own guard proxy (so blocks
+    // are reported to this session). "<-loopback>" removes Chromium's implicit
+    // proxy bypass for localhost, which would otherwise let a page reach this
+    // service's own API and other sessions' proxies.
     session.proxy = await startGuardProxy(netGuard, {
         onBlock: (info) => session.blocked.push(info),
     });
 
-    const browser = await chromium.launch({
-        headless: true,
-        executablePath: EXECUTABLE_PATH,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-        proxy: { server: session.proxy.url, bypass: '<-loopback>' },
-    });
+    const browser = await getBrowser();
+    const saved = await loadSession(sessionId);
 
-    const context = await browser.newContext({
-        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        viewport: { width: 1280, height: 720 },
-    });
+    let context;
+    try {
+        context = await browser.newContext({
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            viewport: { width: 1280, height: 720 },
+            proxy: { server: session.proxy.url, bypass: '<-loopback>' },
+            storageState: saved.state,
+        });
+    } catch (err) {
+        await session.proxy.close().catch(() => { });
+        throw err;
+    }
 
     // Preset domain policy on top-level navigations (clicks, submits, popups
     // included). Subresources are not filtered, so CDNs keep working.
@@ -154,28 +318,25 @@ async function createSession(sessionId) {
         return route.continue();
     });
 
-    const page = await context.newPage();
-    bindPage(session, page);
-
-    Object.assign(session, { browser, context, page });
-    sessions.set(sessionId, session);
-
-    // Track popups / new tabs (OAuth "Login with..." flows open a new Page).
-    // We switch the active page to the newest one so the agent doesn't lose it.
+    // New tabs / popups (OAuth "Sign in with…", target=_blank) become the
+    // active tab; the agent is told, and can go back with `tab`.
     context.on('page', (newPage) => {
         console.log(`[session] new tab opened in ${sessionId}, switching active page`);
         bindPage(session, newPage);
         session.page = newPage;
-        // If the popup closes, fall back to the last remaining page.
-        newPage.on('close', () => {
-            const pages = context.pages();
-            if (pages.length > 0) {
-                session.page = pages[pages.length - 1];
-            }
-        });
+        session.tabOpened = true;
     });
 
-    console.log(`[session] created: ${sessionId} (total: ${sessions.size})`);
+    const page = await context.newPage();
+    bindPage(session, page);
+
+    // context.newPage() fires 'page' too — that one isn't news for the agent.
+    session.tabOpened = false;
+
+    Object.assign(session, { browser, context, page, restoreUrl: saved.url || '' });
+    sessions.set(sessionId, session);
+
+    console.log(`[session] created: ${sessionId}${saved.state ? ' (restored)' : ''} (total: ${sessions.size})`);
 
     return session;
 }
@@ -184,20 +345,26 @@ async function createSession(sessionId) {
  * Close and remove a session.
  *
  * @param {string} sessionId
+ * @param {{ save?: boolean, forget?: boolean }} [opts]
+ *        save   — keep its storage for next time (TTL, eviction, shutdown)
+ *        forget — delete stored logins (the agent's `close`)
  */
-async function closeSession(sessionId) {
+async function closeSession(sessionId, opts = {}) {
     const session = sessions.get(sessionId);
-    if (!session) return;
 
-    try {
-        await session.browser.close();
-    } catch (_) { }
-    try {
-        await session.proxy?.close();
-    } catch (_) { }
+    if (session) {
+        if (opts.save && !opts.forget) await saveSession(sessionId, session);
+        try {
+            await session.context?.close();
+        } catch (_) { }
+        try {
+            await session.proxy?.close();
+        } catch (_) { }
+        sessions.delete(sessionId);
+        console.log(`[session] closed: ${sessionId} (total: ${sessions.size})`);
+    }
 
-    sessions.delete(sessionId);
-    console.log(`[session] closed: ${sessionId} (total: ${sessions.size})`);
+    if (opts.forget) await forgetSession(sessionId);
 }
 
 /**
@@ -208,7 +375,7 @@ async function evictOldestSession() {
     let oldestTime = Infinity;
 
     for (const [id, session] of sessions.entries()) {
-        if (session.lastUsed < oldestTime) {
+        if (session.lastUsed < oldestTime && !locks.has(id)) {
             oldestTime = session.lastUsed;
             oldest = id;
         }
@@ -216,20 +383,32 @@ async function evictOldestSession() {
 
     if (oldest) {
         console.log(`[session] evicting oldest: ${oldest}`);
-        await closeSession(oldest);
+        await closeSession(oldest, { save: true });
     }
 }
 
-// TTL cleanup — runs every minute
+// TTL cleanup — runs every minute. Storage is kept: the next action of that
+// preset reopens the context with its logins.
 setInterval(async () => {
     const now = Date.now();
     for (const [id, session] of sessions.entries()) {
         if (now - session.lastUsed > SESSION_TTL) {
             console.log(`[session] TTL expired: ${id}`);
-            await closeSession(id);
+            await runExclusive(id, () => closeSession(id, { save: true }));
         }
     }
 }, 60_000);
+
+// ── Tabs ─────────────────────────────────────────────────────────────────────
+
+function tabsOf(session) {
+    const pages = session.context.pages();
+    return pages.map((p, i) => ({
+        index: i + 1,
+        url: p.url(),
+        active: p === session.page,
+    }));
+}
 
 // ── Policy helpers ───────────────────────────────────────────────────────────
 
@@ -269,6 +448,12 @@ const pageSessions = new WeakMap();
 
 function bindPage(session, page) {
     pageSessions.set(page, session);
+    page.on('close', () => {
+        if (session.page === page) {
+            const pages = session.context?.pages() || [];
+            session.page = pages.length ? pages[pages.length - 1] : null;
+        }
+    });
     page.on('response', (resp) => {
         try {
             const req = resp.request();
@@ -316,7 +501,9 @@ async function snapshotWithMeta(page, opts = {}) {
     if (session) session.textCursor = snapshot.textEnd;
 
     const status = session?.nav && session.nav.url === url ? session.nav.status : null;
-    return { title, url, ...(status ? { status } : {}), ...snapshot };
+    const pages = session?.context ? session.context.pages() : [page];
+    const tabs = pages.length > 1 ? { tabCount: pages.length, tabActive: pages.indexOf(page) + 1 } : {};
+    return { title, url, ...(status ? { status } : {}), ...tabs, ...snapshot };
 }
 
 // ── Selector resolution (numbered handle OR raw selector/text) ────────────────
@@ -629,8 +816,54 @@ const actions = {
      * Close this session (frees browser resources).
      */
     async close(_page, _args, sessionId) {
-        await closeSession(sessionId);
+        await closeSession(sessionId, { forget: true });
         return { closed: true };
+    },
+
+    /**
+     * List the open tabs of this session.
+     */
+    async tabs(page, _args, _sessionId, session) {
+        const list = await Promise.all(tabsOf(session).map(async (t, i) => ({
+            ...t,
+            title: await session.context.pages()[i].title().catch(() => ''),
+        })));
+        return { tabs: list };
+    },
+
+    /**
+     * Switch to tab N, or close it: { index, close }.
+     * Closing the active tab (or the given one) switches to the last remaining;
+     * closing the only tab leaves an empty one.
+     */
+    async tab(page, { index, close = false }, _sessionId, session) {
+        const pages = session.context.pages();
+        const n = index === undefined || index === null || index === '' ? null : parseInt(index, 10);
+        if (n !== null && (!Number.isFinite(n) || n < 1 || n > pages.length)) {
+            throw new Error(`no tab ${index} — there ${pages.length === 1 ? 'is 1 tab' : `are ${pages.length} tabs`}`);
+        }
+
+        if (close) {
+            const target = n === null ? session.page : pages[n - 1];
+            const closedIndex = pages.indexOf(target) + 1;
+            if (pages.length === 1) {
+                const fresh = await session.context.newPage();
+                session.tabOpened = false;
+                session.page = fresh;
+            }
+            await target.close();
+            if (!session.page || session.page.isClosed()) {
+                const left = session.context.pages();
+                session.page = left[left.length - 1];
+            }
+            await session.page.bringToFront().catch(() => { });
+            return { tabClosed: closedIndex, ...(await snapshotWithMeta(session.page)) };
+        }
+
+        if (n === null) throw new Error('which tab? give its number (tabs lists them)');
+        session.page = pages[n - 1];
+        await session.page.bringToFront().catch(() => { });
+        return { tabSwitched: n, ...(await snapshotWithMeta(session.page)) };
     },
 
     /**
@@ -669,7 +902,7 @@ app.post('/action', async (req, res) => {
     if (!sessionId) return res.status(400).json({ ok: false, error: 'sessionId is required' });
     if (!action) return res.status(400).json({ ok: false, error: 'action is required' });
 
-    const handler = actions[action];
+    const handler = Object.hasOwn(actions, action) ? actions[action] : null;
     if (!handler) return res.status(400).json({ ok: false, error: `Unknown action: ${action}` });
 
     // Typed text may be a password — log only its length.
@@ -678,34 +911,74 @@ app.post('/action', async (req, res) => {
     console.log(`[action] ${sessionId} → ${action}`, Object.keys(logArgs).length ? logArgs : '');
 
     try {
-        if (PAGELESS_ACTIONS.has(action)) {
-            return res.json({ ok: true, ...(await handler(null, args, sessionId, null)) });
-        }
-
-        const session = await getSession(sessionId);
-        session.policy = {
-            allowedDomains: Array.isArray(policy?.allowedDomains) ? policy.allowedDomains : [],
-            blockedDomains: Array.isArray(policy?.blockedDomains) ? policy.blockedDomains : [],
-        };
-        session.options = options && typeof options === 'object' ? options : {};
-        session.blocked = [];
-
-        let result = await handler(session.page, args, sessionId, session);
-
-        const before = session.blocked.length;
-        await enforcePolicyOnLanding(session);
-        if (session.blocked.length > before && result && 'links' in result) {
-            // We just left a forbidden page — the snapshot taken there is stale.
-            result = { ...result, image: undefined, ...(await snapshotWithMeta(session.page)) };
-        }
-
-        const blocked = blockedSummary(session);
-        return res.json({ ok: true, ...result, ...(blocked.length ? { blocked } : {}) });
+        const result = await runExclusive(sessionId, () => runAction(sessionId, action, handler, args, policy, options));
+        return res.json({ ok: true, ...result });
     } catch (err) {
         console.error(`[error] ${sessionId}/${action}:`, err.message);
         return res.json({ ok: false, error: agentError(err) });
     }
 });
+
+/**
+ * One action of one session (runs under the session's lock).
+ */
+async function runAction(sessionId, action, handler, args, policy, options) {
+    if (PAGELESS_ACTIONS.has(action)) {
+        return await handler(null, args, sessionId, null);
+    }
+
+    const session = await getSession(sessionId);
+    session.policy = {
+        allowedDomains: Array.isArray(policy?.allowedDomains) ? policy.allowedDomains : [],
+        blockedDomains: Array.isArray(policy?.blockedDomains) ? policy.blockedDomains : [],
+    };
+    session.options = options && typeof options === 'object' ? options : {};
+    session.blocked = [];
+    session.tabOpened = false;
+
+    // First action after a restore: go back to where the session was,
+    // unless the agent is going somewhere else anyway.
+    let restored = null;
+    if (session.restoreUrl) {
+        const url = session.restoreUrl;
+        session.restoreUrl = '';
+        if (action !== 'open' && session.page.url() === 'about:blank') {
+            await session.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
+                .then(() => { restored = url; })
+                .catch(() => { });
+            session.blocked = [];
+        }
+    }
+
+    const pageBefore = session.page;
+    let result = await handler(session.page, args, sessionId, session);
+
+    // The action opened a new tab (target=_blank, OAuth popup): it is the
+    // active tab now, so show it rather than the page the click came from.
+    if (session.tabOpened && action !== 'tab' && session.page && session.page !== pageBefore
+        && result && 'links' in result) {
+        await session.page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => { });
+        await session.page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => { });
+        result = { ...result, ...(await snapshotWithMeta(session.page)) };
+    }
+
+    const before = session.blocked.length;
+    await enforcePolicyOnLanding(session);
+    if (session.blocked.length > before && result && 'links' in result) {
+        // We just left a forbidden page — the snapshot taken there is stale.
+        result = { ...result, image: undefined, ...(await snapshotWithMeta(session.page)) };
+    }
+
+    const blocked = blockedSummary(session);
+    if (action !== 'close') await saveSession(sessionId, session);
+
+    return {
+        ...result,
+        ...(blocked.length ? { blocked } : {}),
+        ...(restored ? { restored } : {}),
+        ...(session.tabOpened && action !== 'tab' ? { tabOpened: true } : {}),
+    };
+}
 
 /**
  * GET /health
@@ -721,9 +994,15 @@ app.listen(PORT, () => {
     console.log(`[browser-service] max sessions: ${MAX_SESSIONS}, TTL: ${SESSION_TTL / 1000}s`);
 });
 
-// Graceful shutdown
-process.on('SIGTERM', async () => {
+// Graceful shutdown: save every session's logins, then close the browser.
+let shuttingDown = false;
+async function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('[browser-service] shutting down...');
-    for (const id of sessions.keys()) await closeSession(id);
+    for (const id of [...sessions.keys()]) await closeSession(id, { save: true });
+    try { (await browserPromise)?.close(); } catch (_) { }
     process.exit(0);
-});
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

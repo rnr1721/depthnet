@@ -20,7 +20,7 @@
             </div>
         </div>
 
-        <div class="space-y-1 max-h-48 overflow-y-auto">
+        <div :class="['space-y-1 overflow-y-auto', fill ? '' : 'max-h-48']">
             <CompactMetadataItem v-for="(value, key) in metadata" :key="key" :name="key" :value="value"
                 :is-dark="isDark" :level="0" :force-expand="expandSignal" />
         </div>
@@ -51,6 +51,11 @@ const props = defineProps({
         default: () => ({})
     },
     isDark: {
+        type: Boolean,
+        default: false
+    },
+    /** In a view of its own: no height cap. */
+    fill: {
         type: Boolean,
         default: false
     },

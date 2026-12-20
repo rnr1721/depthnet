@@ -15,6 +15,9 @@
                 <div class="flex items-center space-x-2">
                     <!-- Selected indicator (green pulse) -->
                     <div v-if="isActive" class="w-2 h-2 rounded-full bg-green-400 animate-pulse flex-shrink-0"></div>
+                    <!-- How the agent chose to appear (nothing if it has none) -->
+                    <SelfImageAvatar :image="selfImage" :size="20" :isDark="isDark" :name="preset.name"
+                        @open="$emit('select')" />
 
                     <!-- Spawn badge -->
                     <span v-if="preset.is_spawned" :class="[
@@ -122,6 +125,7 @@
 </template>
 
 <script setup>
+import SelfImageAvatar from './SelfImageAvatar.vue';
 import { useI18n } from 'vue-i18n';
 
 const { t } = useI18n();
@@ -146,6 +150,10 @@ defineProps({
     isAdmin: {
         type: Boolean,
         default: false
+    },
+    selfImage: {       // the agent's self-image, or null
+        type: Object,
+        default: null
     }
 });
 

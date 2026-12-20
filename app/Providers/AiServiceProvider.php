@@ -22,6 +22,8 @@ use App\Contracts\Agent\Capabilities\MessengerServiceInterface;
 use App\Contracts\Agent\Capabilities\SttServiceInterface;
 use App\Contracts\Agent\Capabilities\TtsServiceInterface;
 use App\Contracts\Agent\Capabilities\VisionServiceInterface;
+use App\Contracts\Agent\Capabilities\DrawServiceInterface;
+use App\Contracts\Agent\Drawing\SvgRasterizerInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupFactoryInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupServiceInterface;
 use App\Contracts\Agent\Code\CodeServiceInterface;
@@ -168,6 +170,11 @@ use App\Services\Agent\Capabilities\Vision\Drivers\NovitaVisionProvider;
 use App\Services\Agent\Capabilities\Vision\NativeImageContextPreparer;
 use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\Capabilities\Vision\VisionRegistry;
+use App\Services\Agent\Capabilities\Draw\DrawRegistry;
+use App\Services\Agent\Capabilities\Draw\DrawService;
+use App\Services\Agent\Capabilities\Draw\DrawTester;
+use App\Services\Agent\Capabilities\Draw\Drivers\NovitaDrawProvider;
+use App\Services\Agent\Drawing\SvgRasterizer;
 use App\Services\Agent\Capabilities\Vision\VisionService;
 use App\Services\Agent\Capabilities\Vision\VisionTester;
 use App\Services\Agent\Cleanup\PresetCleanupFactory;
@@ -278,6 +285,9 @@ use App\Services\Agent\Plugins\MyselfPlugin;
 use App\Services\Agent\Plugins\OntologyPlugin;
 use App\Services\Agent\Plugins\PersonPlugin;
 use App\Services\Agent\Plugins\PlaywrightBrowserPlugin;
+use App\Services\Agent\Plugins\DrawPlugin;
+use App\Contracts\Agent\Drawing\DrawingStoreInterface;
+use App\Services\Agent\Drawing\DrawingStore;
 use App\Services\Agent\Plugins\ProjectMapPlugin;
 use App\Services\Agent\Plugins\PromptPlugin;
 use App\Services\Agent\Plugins\RagQueryPlugin;
@@ -674,6 +684,13 @@ class AiServiceProvider extends ServiceProvider
             'drivers'  => [NovitaVisionProvider::class, ClaudeVisionProvider::class, NativeVisionProvider::class],
             'tester'   => VisionTester::class,
         ],
+        'draw' => [
+            'registry' => DrawRegistry::class,
+            // Image generation models. Drawing with code (SVG) is not a driver:
+            // the draw tool renders it itself through SvgRasterizerInterface.
+            'drivers'  => [NovitaDrawProvider::class],
+            'tester'   => DrawTester::class,
+        ],
         'messenger' => [
             'registry' => MessengerRegistry::class,
             'drivers'  => [TelegramMessengerProvider::class],
@@ -741,6 +758,22 @@ class AiServiceProvider extends ServiceProvider
 
         $this->app->singleton(EmbeddingServiceInterface::class, EmbeddingService::class);
         $this->app->singleton(VisionServiceInterface::class, VisionService::class);
+        $this->app->singleton(DrawServiceInterface::class, DrawService::class);
+        // SVG → PNG for anything that needs to see SVG (the draw tool first).
+        $this->app->singleton(SvgRasterizerInterface::class, SvgRasterizer::class);
+        // An agent's gallery of pictures (draw tool), on the local disk.
+        $this->app->when(DrawingStore::class)
+            ->needs(\Illuminate\Contracts\Filesystem\Filesystem::class)
+            ->give(fn ($app) => $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'));
+        $this->app->singleton(DrawingStoreInterface::class, DrawingStore::class);
+        // How an agent chose to appear (Agent tool, self-image), on the local disk.
+        $this->app->when(\App\Services\Agent\Drawing\SelfImageService::class)
+            ->needs(\Illuminate\Contracts\Filesystem\Filesystem::class)
+            ->give(fn ($app) => $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'));
+        $this->app->singleton(
+            \App\Contracts\Agent\Drawing\SelfImageServiceInterface::class,
+            \App\Services\Agent\Drawing\SelfImageService::class
+        );
         $this->app->singleton(MessengerServiceInterface::class, MessengerService::class);
         $this->app->singleton(SttServiceInterface::class, SttService::class);
         $this->app->singleton(TtsServiceInterface::class, TtsService::class);
@@ -905,6 +938,7 @@ class AiServiceProvider extends ServiceProvider
             ReflectPlugin::class,
             CompactPlugin::class,
             PlaywrightBrowserPlugin::class,
+            DrawPlugin::class,
             WorkspacePlugin::class,
             GoalPlugin::class,
             AgentTaskPlugin::class,

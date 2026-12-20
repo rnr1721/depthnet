@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Capabilities;
 
+use App\Services\Agent\Capabilities\Draw\Drivers\NovitaDrawProvider;
 use App\Contracts\Agent\Capabilities\CapabilityCatalogInterface;
 use App\Http\Controllers\Admin\PresetCapabilityController;
 use App\Models\PresetCapabilityConfig;
@@ -33,6 +34,7 @@ class CapabilityWiringTest extends TestCase
             'claude' => ClaudeVisionProvider::class,
             'native' => NativeVisionProvider::class,
         ],
+        'draw'      => ['novita' => NovitaDrawProvider::class],
         'messenger' => ['telegram' => TelegramMessengerProvider::class],
         'stt'       => [
             'browser'           => BrowserSttProvider::class,

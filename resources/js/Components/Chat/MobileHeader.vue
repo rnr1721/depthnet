@@ -16,10 +16,15 @@
             </svg>
         </button>
 
-        <span :class="[
-            'font-bold text-lg',
-            isDark ? 'text-white' : 'text-gray-900'
-        ]">{{ appName }}</span>
+        <span class="flex items-center gap-2 min-w-0">
+            <!-- How the agent chose to appear (nothing if it has none) -->
+            <SelfImageAvatar :image="selfImage" :size="28" :isDark="isDark" :name="presetName"
+                @open="$emit('openSelfImage')" />
+            <span :class="[
+                'font-bold text-lg truncate',
+                isDark ? 'text-white' : 'text-gray-900'
+            ]">{{ appName }}</span>
+        </span>
 
         <button @click="$emit('openUsers')" :class="[
             'p-2 rounded-md transition-colors',
@@ -34,10 +39,14 @@
 </template>
 
 <script setup>
+import SelfImageAvatar from './SelfImageAvatar.vue';
+
 defineProps({
     isDark: Boolean,
-    appName: String
+    appName: String,
+    selfImage: { type: Object, default: null },
+    presetName: { type: String, default: '' },
 });
 
-defineEmits(['openMenu', 'openUsers']);
+defineEmits(['openMenu', 'openUsers', 'openSelfImage']);
 </script>

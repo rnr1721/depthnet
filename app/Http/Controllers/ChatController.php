@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Contracts\Agent\AgentJobServiceFactoryInterface;
+use App\Contracts\Agent\Drawing\SelfImageServiceInterface;
 use App\Contracts\Agent\Cleanup\PresetCleanupServiceInterface;
 use App\Contracts\Agent\Models\EngineRegistryInterface;
 use App\Contracts\Agent\Models\PresetServiceInterface;
@@ -42,7 +43,8 @@ class ChatController extends Controller
         protected AuthServiceInterface $authService,
         protected LoggerInterface $logger,
         protected PresetAccessServiceInterface $presetAccess,
-        protected AgentStatusServiceInterface $agentStatus
+        protected AgentStatusServiceInterface $agentStatus,
+        protected SelfImageServiceInterface $selfImages
     ) {
     }
 
@@ -54,7 +56,24 @@ class ChatController extends Controller
     {
         $user = $this->authService->getCurrentUser();
 
-        return $this->agentStatus->get($presetId, (bool) ($user && $user->isAdmin()));
+        // The agent's self-image rides along (a cache read), so a new one shows up live.
+        return $this->agentStatus->get($presetId, (bool) ($user && $user->isAdmin()))
+            + ['self_image' => $this->selfImageFor($presetId)];
+    }
+
+    /**
+     * For the UI: picture URL (versioned) + caption + since, or null.
+     */
+    protected function selfImageFor(int $presetId): ?array
+    {
+        $summary = $this->selfImages->summary($presetId);
+        if ($summary === null) {
+            return null;
+        }
+
+        return $summary + [
+            'url' => route('chat.self-image', ['presetId' => $presetId, 'v' => $summary['id']]),
+        ];
     }
 
     /**
@@ -128,6 +147,7 @@ class ChatController extends Controller
                 'engine_display_name' => $defaultPreset->engine_display_name ?? $defaultPreset->engine_name,
                 'model'               => $defaultPreset->engine_config['model'] ?? null,
                 'metadata'            => $defaultPreset->metadata ?? [],
+                'self_image'          => $this->selfImageFor($defaultPreset->id),
             ] : null,
             'agents' => $agentService->getAgentsForChat()
         ];
@@ -164,6 +184,7 @@ class ChatController extends Controller
                     'cycle_prompt_preset_id'  => $preset->cycle_prompt_preset_id,
                     'voice_mp_commands'       => $preset->voice_mp_commands,
                     'chat_active'             => $presetActiveMap[$preset->id] ?? false,
+                    'self_image'              => $this->selfImageFor($preset->id),
                 ])->toArray(),
                 // Legacy global flag: true if at least one preset is active
                 'chatActive'    => $chatStatusService->getChatStatus(),

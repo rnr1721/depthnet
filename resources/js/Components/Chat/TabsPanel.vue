@@ -66,6 +66,7 @@
                 <div v-for="preset in filteredPresets" :key="preset.id" :class="preset.is_spawned ? 'pl-3' : ''">
                     <PresetItem :ref="el => setPresetRef(el, preset.id)" :preset="preset"
                         :isActive="selectedPresetId === preset.id" :loopActive="getPresetActive(preset.id)"
+                        :selfImage="selfImageFor(preset.id)"
                         :isDark="isDark" :isAdmin="isAdmin" @select="$emit('selectPreset', preset.id)"
                         @edit="handleEditPreset"
                         @toggleActive="(presetId, value) => $emit('togglePresetActive', presetId, value)" />
@@ -122,10 +123,9 @@
             </div>
         </div>
 
-        <!-- Preset Metadata (only for admins) -->
-        <div v-if="isAdmin" class="flex-shrink-0 p-3 border-t" :class="isDark ? 'border-gray-600' : 'border-gray-200'">
-            <PresetMetadata :metadata="presetMetadata" :isDark="isDark" />
-        </div>
+        <!-- How the agent chose to appear (metadata moved to its own view tab) -->
+        <SelfImagePanel :image="selfImageFor(selectedPresetId)" :name="selectedPresetName" :isDark="isDark"
+            @open="$emit('openSelfImage', selectedPresetId)" />
 
         <!-- Footer (always visible) -->
         <div :class="[
@@ -145,8 +145,8 @@
 <script setup>
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
-import PresetMetadata from './PresetMetadata.vue';
 import PresetItem from './PresetItem.vue';
+import SelfImagePanel from './SelfImagePanel.vue';
 
 const { t } = useI18n();
 
@@ -164,6 +164,10 @@ const props = defineProps({
      * If empty, filter is not shown.
      */
     agents: { type: Array, default: () => [] },
+    /** (presetId) => self-image { url, caption, set_at } | null — see useSelfImages */
+    selfImageFor: { type: Function, default: () => null },
+    /** Name shown under the self-image (the current preset's). */
+    currentPresetName: { type: String, default: '' },
 });
 
 const emit = defineEmits([
@@ -173,7 +177,11 @@ const emit = defineEmits([
     'editPreset',
     'togglePresetActive',
     'agentFilterChanged',  // emits agent id (number) or null
+    'openSelfImage',       // emits preset id
 ]);
+
+const selectedPresetName = computed(() =>
+    props.availablePresets.find(p => p.id === props.selectedPresetId)?.name || props.currentPresetName);
 
 const isAdmin = computed(() => props.user && props.user.is_admin);
 const activeTab = ref(isAdmin.value ? 'presets' : 'users');

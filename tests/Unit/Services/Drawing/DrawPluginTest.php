@@ -92,7 +92,9 @@ class DrawPluginTest extends TestCase
         $intake = Mockery::mock(NativeImageIntake::class);
         $intake->shouldReceive('capture')->andReturnUsing(fn (ImageData $i, string $name) => $native ? ['name' => $name, 'file' => 'x.png'] : null);
 
-        return new DrawPlugin(new NullLogger(), $draw, new SvgRasterizer(new SvgSanitizer(), new NullLogger()), $store, $visionSvc, $intake);
+        $viewer = new \App\Services\Agent\Drawing\PictureViewer($visionSvc, $intake, new NullLogger());
+
+        return new DrawPlugin(new NullLogger(), $draw, new SvgRasterizer(new SvgSanitizer(), new NullLogger()), $store, $viewer);
     }
 
     private function ctx(array $config = []): PluginExecutionContext

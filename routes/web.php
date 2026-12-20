@@ -79,10 +79,17 @@ Route::middleware('auth')->group(function () {
         Route::get('image/{messageId}/{index}', [ChatController::class, 'showImage'])
             ->where(['messageId' => '[0-9]+', 'index' => '[0-9]+'])
             ->name('image');
+        // How the agent chose to appear (set only by the agent itself).
+        Route::get('self-image/{presetId}', [\App\Http\Controllers\SelfImageController::class, 'show'])
+            ->where('presetId', '[0-9]+')
+            ->name('self-image');
 
         // Admin only: destructive actions and agent configuration
         Route::middleware(AdminMiddleware::class)->group(function () {
             Route::delete('message/{messageId}', [ChatController::class, 'deleteMessage'])->name('delete-message');
+            Route::delete('self-image/{presetId}', [\App\Http\Controllers\SelfImageController::class, 'destroy'])
+                ->where('presetId', '[0-9]+')
+                ->name('self-image.destroy');
             Route::post('clear', [ChatController::class, 'clearHistory'])->name('clear');
             Route::post('retry', [ChatController::class, 'retryCycle'])->middleware('throttle:10,1')->name('retry');
             Route::post('preset-settings', [ChatController::class, 'updatePresetSettings'])->name('preset-settings');

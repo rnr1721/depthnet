@@ -3,7 +3,6 @@
 namespace App\Services\Agent\Plugins;
 
 use App\Contracts\Agent\Capabilities\DrawServiceInterface;
-use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Contracts\Agent\CommandPluginInterface;
 use App\Contracts\Agent\Drawing\DrawingStoreInterface;
 use App\Contracts\Agent\Drawing\SvgRasterizerInterface;
@@ -12,6 +11,7 @@ use App\Models\AgentDrawing;
 use App\Services\Agent\Capabilities\Draw\DTO\DrawRequest;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
 use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
+use App\Services\Agent\Drawing\PictureViewer;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
@@ -55,8 +55,7 @@ class DrawPlugin implements CommandPluginInterface
         protected DrawServiceInterface $draw,
         protected SvgRasterizerInterface $svg,
         protected DrawingStoreInterface $drawings,
-        protected VisionServiceInterface $vision,
-        protected NativeImageIntake $nativeImages,
+        protected PictureViewer $viewer,
     ) {
     }
 
@@ -355,36 +354,25 @@ class DrawPlugin implements CommandPluginInterface
     }
 
     /**
-     * Native vision: the picture goes to the model with its next input, with a
-     * short description for when it ages out of view. Otherwise described.
+     * Show the agent its picture (see PictureViewer).
      */
     private function see(ImageData $image, AgentDrawing $drawing, PluginExecutionContext $context): string
     {
-        $preset = $context->preset;
-
-        if (!$this->vision->isAvailable($preset)) {
-            return 'You cannot see it: no vision is set up for you. It is kept as #' . $drawing->id . '.';
+        $seen = $this->viewer->show(
+            $image,
+            "drawing-{$drawing->id}.png",
+            "Your picture #{$drawing->id} (" . $this->describeSource($drawing) . ')'
+                . ($drawing->prompt ? ': ' . mb_strimwidth($drawing->prompt, 0, 120, '…') : ''),
+            $context->preset,
+            self::SEE_QUERY
+        );
+        if ($seen['ref'] !== null) {
+            $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, [$seen['ref']]);
         }
 
-        try {
-            $ref = $this->nativeImages->capture($image, "drawing-{$drawing->id}.png", $preset);
-            if ($ref !== null) {
-                $ref['description'] = "Your picture #{$drawing->id} (" . $this->describeSource($drawing) . ')'
-                    . ($drawing->prompt ? ': ' . mb_strimwidth($drawing->prompt, 0, 120, '…') : '');
-                $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, [$ref]);
-
-                return "👁 It is attached to your next input as \"{$ref['name']}\".";
-            }
-
-            $result = $this->vision->describeResult($image, self::SEE_QUERY, $preset);
-
-            return $result->success
-                ? '👁 What it shows: ' . $result->text
-                : '👁 Vision error: ' . ($result->error ?? 'unknown error');
-        } catch (\Throwable $e) {
-            $this->logger->warning('DrawPlugin: vision failed: ' . $e->getMessage());
-            return '👁 Vision: the picture could not be looked at.';
-        }
+        return $seen['ref'] === null && str_starts_with($seen['text'], 'You cannot see it')
+            ? $seen['text'] . " It is kept as #{$drawing->id}."
+            : $seen['text'];
     }
 
     /**

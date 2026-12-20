@@ -766,6 +766,14 @@ class AiServiceProvider extends ServiceProvider
             ->needs(\Illuminate\Contracts\Filesystem\Filesystem::class)
             ->give(fn ($app) => $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'));
         $this->app->singleton(DrawingStoreInterface::class, DrawingStore::class);
+        // How an agent chose to appear (Agent tool, self-image), on the local disk.
+        $this->app->when(\App\Services\Agent\Drawing\SelfImageService::class)
+            ->needs(\Illuminate\Contracts\Filesystem\Filesystem::class)
+            ->give(fn ($app) => $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'));
+        $this->app->singleton(
+            \App\Contracts\Agent\Drawing\SelfImageServiceInterface::class,
+            \App\Services\Agent\Drawing\SelfImageService::class
+        );
         $this->app->singleton(MessengerServiceInterface::class, MessengerService::class);
         $this->app->singleton(SttServiceInterface::class, SttService::class);
         $this->app->singleton(TtsServiceInterface::class, TtsService::class);

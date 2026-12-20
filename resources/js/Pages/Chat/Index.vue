@@ -23,6 +23,7 @@
       ]">
         <TabsPanel :users="localUsers" :availablePresets="availablePresets" :selectedPresetId="selectedPresetId"
           :isDark="isDark" :presetMetadata="presetMetadata" :user="user" :presetActiveMap="presetActiveMap"
+          :selfImageFor="imageFor" :currentPresetName="currentPreset?.name || ''" @openSelfImage="openSelfImage"
           :agents="agents" @mentionUser="handleMobileMention" @showAbout="showAboutModal = true"
           @selectPreset="handlePresetSelect" @editPreset="handleEditPreset"
           @togglePresetActive="handleTogglePresetActive" @agentFilterChanged="selectedAgentId = $event" />
@@ -41,7 +42,8 @@
     <div class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       <!-- Mobile header (regular flex child now, not fixed) -->
       <MobileHeader :isDark="isDark" :appName="page.props.app_name" @openMenu="mobileMenuOpen = true"
-        @openUsers="mobileTabsOpen = true" />
+        :selfImage="imageFor(selectedPresetId)" :presetName="currentPreset?.name || ''"
+        @openSelfImage="openSelfImage(selectedPresetId)" @openUsers="mobileTabsOpen = true" />
 
       <!-- View tabs: preset chat / Laravel log (admin only) -->
       <div v-if="isAdmin" :class="[
@@ -66,6 +68,11 @@
 
       <ConsoleView v-if="consoleMounted" v-show="activeView === 'console'" :presetId="selectedPresetId" :isDark="isDark"
         :active="activeView === 'console'" />
+
+      <!-- Preset metadata (admin): was a block in the side panel, now a view of its own -->
+      <div v-if="isAdmin" v-show="activeView === 'meta'" class="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4">
+        <PresetMetadata :metadata="presetMetadata" :isDark="isDark" :fill="true" />
+      </div>
 
       <!-- Loading state -->
       <div v-if="isInitialLoading" v-show="activeView === 'chat'" :class="[
@@ -109,6 +116,7 @@
     <div class="hidden lg:flex lg:w-80 flex-col border-l">
       <TabsPanel :users="localUsers" :availablePresets="availablePresets" :selectedPresetId="selectedPresetId"
         :isDark="isDark" :presetMetadata="presetMetadata" :user="user" :presetActiveMap="presetActiveMap"
+        :selfImageFor="imageFor" :currentPresetName="currentPreset?.name || ''" @openSelfImage="openSelfImage"
         :agents="agents" @mentionUser="mentionUser" @showAbout="showAboutModal = true"
         @selectPreset="handlePresetSelect" @editPreset="handleEditPreset" @togglePresetActive="handleTogglePresetActive"
         @agentFilterChanged="selectedAgentId = $event" />
@@ -117,6 +125,11 @@
     <!-- Preset Modal -->
     <PresetModal v-if="showEditPresetModal" :placeholders="currentPlaceholders" :preset="editingPreset"
       :engines="engines" :available-presets="availablePresets" @close="closeEditModal" @save="saveAnyPreset" />
+
+    <!-- The agent's self-image, large -->
+    <SelfImageCard :show="selfImageCardFor !== null" :image="imageFor(selfImageCardFor)"
+      :name="presetNameFor(selfImageCardFor)" :isDark="isDark" :isAdmin="isAdmin"
+      @close="selfImageCardFor = null" @remove="removeSelfImage" />
 
     <!-- About Modal -->
     <AboutModal v-if="showAboutModal" :isDark="isDark" :available-presets="availablePresets"
@@ -147,6 +160,9 @@ import ClearHistoryModal from '@/Components/Chat/ClearHistoryModal.vue';
 import LogViewer from '@/Components/Chat/LogViewer.vue';
 import ConsoleView from '@/Components/Chat/ConsoleView.vue';
 import AgentStatusBar from '@/Components/Chat/AgentStatusBar.vue';
+import PresetMetadata from '@/Components/Chat/PresetMetadata.vue';
+import SelfImageCard from '@/Components/Chat/SelfImageCard.vue';
+import { useSelfImages } from '@/Composables/useSelfImages';
 
 import { useTheme } from '@/Composables/useTheme';
 import { useChat } from '@/Composables/useChat';
@@ -244,6 +260,7 @@ const viewTabs = computed(() => [
   { id: 'chat', icon: '💬', label: currentPreset.value?.name || t('chat') },
   { id: 'console', icon: '⌨️', label: t('console_tab') },
   { id: 'log', icon: '📜', label: t('log_tab') },
+  { id: 'meta', icon: '🧩', label: t('meta_tab') },
 ]);
 
 // Find agent name for the currently selected preset — used in ClearHistoryModal
@@ -303,6 +320,31 @@ const {
   closeEditModal,
   currentPlaceholders,
 } = usePresets(props, isAdmin);
+
+// ── Self-images: how each agent chose to appear (set only by the agent) ──
+const { imageFor, applyStatus: applySelfImageStatus, remove: removeSelfImageOf } = useSelfImages({
+  availablePresets: () => props.availablePresets,
+  currentPreset: () => currentPreset.value,
+});
+// The agent status carries the current preset's self-image: a new one shows up live.
+watch(agentStatus, (status) => applySelfImageStatus(selectedPresetId.value, status));
+
+const selfImageCardFor = ref(null);   // preset id whose self-image card is open
+function openSelfImage(presetId) {
+  if (imageFor(presetId)) selfImageCardFor.value = presetId;
+}
+function presetNameFor(presetId) {
+  return (props.availablePresets || []).find(p => p.id === presetId)?.name
+    || (currentPreset.value?.id === presetId ? currentPreset.value.name : '');
+}
+async function removeSelfImage() {
+  const id = selfImageCardFor.value;
+  try {
+    await removeSelfImageOf(id);
+  } finally {
+    selfImageCardFor.value = null;
+  }
+}
 
 async function handleToggleMic() {
   await toggleMic();

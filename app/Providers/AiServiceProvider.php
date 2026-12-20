@@ -285,6 +285,9 @@ use App\Services\Agent\Plugins\MyselfPlugin;
 use App\Services\Agent\Plugins\OntologyPlugin;
 use App\Services\Agent\Plugins\PersonPlugin;
 use App\Services\Agent\Plugins\PlaywrightBrowserPlugin;
+use App\Services\Agent\Plugins\DrawPlugin;
+use App\Contracts\Agent\Drawing\DrawingStoreInterface;
+use App\Services\Agent\Drawing\DrawingStore;
 use App\Services\Agent\Plugins\ProjectMapPlugin;
 use App\Services\Agent\Plugins\PromptPlugin;
 use App\Services\Agent\Plugins\RagQueryPlugin;
@@ -758,6 +761,11 @@ class AiServiceProvider extends ServiceProvider
         $this->app->singleton(DrawServiceInterface::class, DrawService::class);
         // SVG → PNG for anything that needs to see SVG (the draw tool first).
         $this->app->singleton(SvgRasterizerInterface::class, SvgRasterizer::class);
+        // An agent's gallery of pictures (draw tool), on the local disk.
+        $this->app->when(DrawingStore::class)
+            ->needs(\Illuminate\Contracts\Filesystem\Filesystem::class)
+            ->give(fn ($app) => $app->make(\Illuminate\Contracts\Filesystem\Factory::class)->disk('local'));
+        $this->app->singleton(DrawingStoreInterface::class, DrawingStore::class);
         $this->app->singleton(MessengerServiceInterface::class, MessengerService::class);
         $this->app->singleton(SttServiceInterface::class, SttService::class);
         $this->app->singleton(TtsServiceInterface::class, TtsService::class);
@@ -922,6 +930,7 @@ class AiServiceProvider extends ServiceProvider
             ReflectPlugin::class,
             CompactPlugin::class,
             PlaywrightBrowserPlugin::class,
+            DrawPlugin::class,
             WorkspacePlugin::class,
             GoalPlugin::class,
             AgentTaskPlugin::class,

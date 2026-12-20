@@ -16,6 +16,9 @@
  *     first text visible in the viewport, so scrolling reads on. `textOffset`
  *     picks an explicit position (the read action).
  *
+ * Images (img, role=img, canvas, video posters of at least 40×40) get numbers
+ * after the links, so `look N` can show one to the model.
+ *
  * Elements: those in or just below the viewport come first, so a scrolled
  * page numbers what the agent is looking at; totals are reported so the
  * agent knows there are more.
@@ -24,7 +27,7 @@
  *           inputsLimit: number, textOffset: number|null, textOnly: boolean }} opts
  */
 export function pageSnapshot(opts) {
-    const { textLimit, linksLimit, buttonsLimit, inputsLimit, textOffset, textOnly } = opts;
+    const { textLimit, linksLimit, buttonsLimit, inputsLimit, imagesLimit, textOffset, textOnly } = opts;
 
     // ── Roots: document + open shadow roots ─────────────────────────────────
     const roots = [document];
@@ -214,7 +217,7 @@ export function pageSnapshot(opts) {
     };
 
     if (textOnly) {
-        return { ...base, textOnly: true, links: [], inputs: [], buttons: [] };
+        return { ...base, textOnly: true, links: [], inputs: [], buttons: [], images: [] };
     }
 
     // ── Inputs ───────────────────────────────────────────────────────────────
@@ -269,6 +272,23 @@ export function pageSnapshot(opts) {
         linkItems.push({ el: a, text: label, url: abs });
     }
     const chosenLinks = pick(linkItems, linksLimit);
+
+    // ── Images: pictures big enough to matter, to look at with `look N` ──────
+    const imageItems = [];
+    for (const el of deepAll('img, [role=img], canvas, video[poster]')) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 40 || !isVisible(el)) continue;
+        let label = clean(el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('title'), 80);
+        if (!label && el.tagName === 'IMG') {
+            try {
+                label = decodeURIComponent(new URL(el.currentSrc || el.src, location.href).pathname.split('/').pop() || '');
+            } catch (_) { }
+            label = clean(label, 60);
+        }
+        if (!label) label = el.tagName === 'CANVAS' ? '(canvas)' : el.tagName === 'VIDEO' ? '(video)' : '(image)';
+        imageItems.push({ el, text: label, size: `${Math.round(r.width)}×${Math.round(r.height)}` });
+    }
+    const chosenImages = pick(imageItems, imagesLimit ?? 10);
 
     // ── Number them: inputs → buttons → links, gap-free ──────────────────────
     let refCounter = 0;
@@ -333,11 +353,15 @@ export function pageSnapshot(opts) {
 
     const links = chosenLinks.map(l => ({ ref: assignRef(l.el), text: l.text, url: l.url }));
 
+    const images = chosenImages.map(im => ({ ref: assignRef(im.el), text: im.text, size: im.size }));
+
     return {
         ...base,
         inputs,
         buttons,
         links,
+        images,
+        imagesTotal: imageItems.length,
         inputsTotal: inputItems.length,
         buttonsTotal: buttonItems.length,
         linksTotal: linkItems.length,
@@ -390,4 +414,53 @@ export function pageFind({ query, nth }) {
     }
 
     return { total: positions.length, found, snippets };
+}
+
+/**
+ * Draw the snapshot numbers onto the page for a screenshot ("set of marks"):
+ * an outline and a label per numbered element, so the model can match what
+ * it sees to the numbers it acts on. Uses the refs of the latest snapshot.
+ * Runs inside the page; removeMarks() takes it all away again.
+ *
+ * @returns {number} how many marks were drawn
+ */
+export function drawMarks({ fullPage }) {
+    document.getElementById('__dn_marks')?.remove();
+
+    const roots = [document];
+    for (let i = 0; i < roots.length && i < 500; i++) {
+        for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+    }
+    const els = [];
+    for (const r of roots) els.push(...r.querySelectorAll('[data-dn-ref]'));
+
+    const layer = document.createElement('div');
+    layer.id = '__dn_marks';
+    layer.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;';
+
+    const vh = window.innerHeight, vw = window.innerWidth;
+    let n = 0;
+    for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (!fullPage && (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw)) continue;
+        const top = r.top + window.scrollY, left = r.left + window.scrollX;
+
+        const box = document.createElement('div');
+        box.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${r.width}px;height:${r.height}px;`
+            + 'outline:2px solid #e8178a;outline-offset:0;box-sizing:border-box;';
+        const tag = document.createElement('div');
+        tag.textContent = el.getAttribute('data-dn-ref');
+        tag.style.cssText = `position:absolute;left:${Math.max(0, left - 2)}px;top:${Math.max(0, top - 16)}px;`
+            + 'background:#e8178a;color:#fff;font:bold 12px/14px monospace;padding:1px 4px;border-radius:3px;'
+            + 'white-space:nowrap;';
+        layer.append(box, tag);
+        n++;
+    }
+    document.documentElement.appendChild(layer);
+    return n;
+}
+
+export function removeMarks() {
+    document.getElementById('__dn_marks')?.remove();
 }

@@ -39,6 +39,8 @@ final class BrowserSnapshot
         public readonly int $linksTotal = 0,
         public readonly int $tabCount = 1,          // open tabs of the session
         public readonly int $tabActive = 1,         // which of them this page is
+        public readonly array $images = [],         // numbered pictures (look N)
+        public readonly int $imagesTotal = 0,
     ) {
     }
 
@@ -72,6 +74,8 @@ final class BrowserSnapshot
             linksTotal:     (int) ($data['linksTotal'] ?? count($data['links'] ?? [])),
             tabCount:       max(1, (int) ($data['tabCount'] ?? 1)),
             tabActive:      max(1, (int) ($data['tabActive'] ?? 1)),
+            images:         array_map([BrowserElement::class, 'image'], $data['images'] ?? []),
+            imagesTotal:    (int) ($data['imagesTotal'] ?? count($data['images'] ?? [])),
         );
     }
 

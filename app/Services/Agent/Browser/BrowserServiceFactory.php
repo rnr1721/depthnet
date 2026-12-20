@@ -40,6 +40,7 @@ class BrowserServiceFactory
         $options = array_filter([
             'textLimit'  => (int) $context->get('text_limit', 0) ?: null,
             'linksLimit' => (int) $context->get('links_limit', 0) ?: null,
+            'autoShot'   => $context->get('vision_mode', 'on_demand') === 'auto' ? true : null,
         ]);
 
         return new BrowserService($this->http, $this->logger, $url, $timeout, $policy, $options);

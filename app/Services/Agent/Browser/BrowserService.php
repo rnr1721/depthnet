@@ -99,6 +99,16 @@ class BrowserService implements BrowserServiceInterface
         return $this->dispatch($sessionId, 'check', ['selector' => $target, 'checked' => $checked]);
     }
 
+    public function screenshot(string $sessionId, bool $full = false): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'screenshot', $full ? ['full' => true] : []);
+    }
+
+    public function look(string $sessionId, string $target): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'look', ['selector' => $target]);
+    }
+
     public function tabs(string $sessionId): BrowserResult
     {
         return $this->dispatch($sessionId, 'tabs');
@@ -164,7 +174,9 @@ class BrowserService implements BrowserServiceInterface
             ));
             $image = isset($data['image']['mime']) && is_array($data['image']) ? $data['image'] : null;
 
-            return $this->mapResult($action, $data)->withExtras($blocked, $image, $this->notes($data));
+            $shot = isset($data['shot']['mime'], $data['shot']['base64']) && is_array($data['shot']) ? $data['shot'] : null;
+
+            return $this->mapResult($action, $data)->withExtras($blocked, $image, $this->notes($data), $shot);
         } catch (\Throwable $e) {
             $this->logger->error('BrowserService::dispatch error', [
                 'action'  => $action,
@@ -210,6 +222,8 @@ class BrowserService implements BrowserServiceInterface
                                             : "Typed \"{$data['typed']}\" into {$data['into']}")
                                          . (!empty($data['submitted']) ? ' (submitted)' : ''),
             isset($data['tabs'])      => $this->tabsList((array) $data['tabs']),
+            isset($data['looked'])    => "Looked at {$data['looked']}"
+                                         . (trim((string) ($data['lookLabel'] ?? '')) !== '' ? ': ' . trim((string) $data['lookLabel']) : ''),
             isset($data['tabSwitched']) => "Switched to tab {$data['tabSwitched']}",
             isset($data['tabClosed']) => "Closed tab {$data['tabClosed']}",
             isset($data['selected'])  => "Selected \"{$data['selected']}\" in {$data['into']}",

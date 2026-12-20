@@ -23,7 +23,17 @@ final class BrowserElement
         public readonly ?bool $checked = null,        // checkboxes / radios / switches
         public readonly ?array $options = null,       // selects — option texts
         public readonly bool $disabled = false,
+        public readonly ?string $size = null,         // images — shown size, "300×200"
     ) {
+    }
+
+    public static function image(array $row): self
+    {
+        return new self(
+            ref:   (string) ($row['ref'] ?? ''),
+            label: (string) ($row['text'] ?? ''),
+            size:  isset($row['size']) ? (string) $row['size'] : null,
+        );
     }
 
     /**

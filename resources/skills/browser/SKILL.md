@@ -24,6 +24,11 @@ The browser is a real browser session that persists between cycles: open pages, 
 - If the expected element is missing, the page may still be loading — take a new snapshot before assuming it does not exist.
 - Dropdowns: `select` the option by its text. Checkboxes and switches: `check` / `uncheck`, then read their state (`[x]` / `[ ]`) in the result.
 
+## Seeing
+
+- The snapshot is text. When the layout, a chart, a photo or an unexpected page matters, take a `screenshot` — the element numbers are drawn on it, so what you see matches what you can click. `look N` shows one image (in its original size) or element.
+- Pictures cost more than text: use them when the text doesn't answer the question, not on every step.
+
 ## Obstacles
 
 - Cookie and consent banners: the snapshot warns when a dialog is open. Accept or reject it first; until then the page behind it does not react.

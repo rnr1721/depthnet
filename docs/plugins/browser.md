@@ -35,6 +35,7 @@ Enable the **Browser** plugin in your preset settings and configure:
 | **Links per snapshot** | How many links get a number (5–300). Default: `30`. |
 | **Allowed Domains** | Comma-separated whitelist. If set, only these domains (and their subdomains) can be visited. Leave empty to allow all. |
 | **Blocked Domains** | Comma-separated blacklist of domains (and their subdomains) the agent is not allowed to open. |
+| **Browser vision** | `Off`, `On demand` (default) or `Auto`. Needs the preset's [vision capability](../capabilities/vision.md). See [Seeing the page](#seeing-the-page). |
 | **Search Engine** | Which engine the `search` command uses (Google, Bing, DuckDuckGo, Brave). Only relevant when direct search is enabled. |
 
 ## How the agent sees a page: numbered snapshots
@@ -110,6 +111,8 @@ Elements are referenced by their **number** from the snapshot (preferred). A CSS
 | `[browser read][/browser]` | Next part of the page text — text only, no element lists. `[browser read]3[/browser]` reads part 3 |
 | `[browser find]delivery terms[/browser]` | Find text like Ctrl+F: scrolls to the match, lists where else it occurs. `text \| 2` goes to the 2nd match |
 | `[browser back][/browser]` | Navigate back |
+| `[browser screenshot][/browser]` | Screenshot of what is on screen with the element numbers drawn on; `screenshot full` takes the whole page (cut at 6000 px). Not available when vision is off |
+| `[browser look]4[/browser]` | Show image or element 4 — an image in its original size, anything else (canvas, chart, a block of the page) as a picture of the element |
 | `[browser tabs][/browser]` | List the open tabs |
 | `[browser tab]2[/browser]` | Switch to tab 2. `tab close` closes the active tab, `tab close 2` closes tab 2 |
 | `[browser close][/browser]` | Close the browser session **and forget its logins** |
@@ -132,6 +135,30 @@ cookies of the session apply and the network guard stays in front) and passes th
 
 Only the file name from the URL path is used as the image label — query strings,
 which may carry access tokens, are never shown to the model or logged.
+
+## Seeing the page
+
+Snapshots are text. When the agent needs to *see* — a chart, a photo, a layout that
+doesn't make sense as text, a captcha it should recognise and report rather than act
+on — the browser hands pictures to the preset's vision capability:
+
+- **`screenshot`** — what is on screen, or the whole page, with every numbered element
+  outlined and labelled with its number (pink labels), so what the model sees matches
+  the numbers it acts on. The snapshot comes with it.
+- **`look N`** — one image or element. Snapshots list pictures (images, canvases,
+  video posters of at least 40×40) under `── Images ──`; an image shown smaller than
+  it is comes in its original file, fetched in the same session (cookies apply) and
+  behind the same network guard.
+- **Auto mode** — every page change (open, click, submit, scroll, back, select, find,
+  tab switch) also brings a screenshot. The agent sees every page, at the cost of an
+  image per step; with a described (non-native) vision driver that is also a vision
+  call per step.
+
+With the **native** vision driver the picture goes to the model itself with its next
+input; with a described driver the result ends with `👁 Vision: …`. Native pictures
+age out of view like other tool images; browser screenshots carry a short
+description ("Browser screenshot of Title — site/path"), so an aged one is remembered
+as that and never sent off for a description.
 
 ## Network safety
 

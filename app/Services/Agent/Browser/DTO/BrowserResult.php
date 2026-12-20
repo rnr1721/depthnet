@@ -29,6 +29,7 @@ final class BrowserResult
         public readonly array $blocked = [],
         public readonly ?array $image = null,
         public readonly array $notes = [],
+        public readonly ?array $shot = null,
     ) {
     }
 
@@ -38,9 +39,22 @@ final class BrowserResult
      *
      * @param string[] $notes
      */
-    public function withExtras(array $blocked, ?array $image, array $notes = []): self
+    public function withExtras(array $blocked, ?array $image, array $notes = [], ?array $shot = null): self
     {
-        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image, $notes);
+        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image, $notes, $shot);
+    }
+
+    /**
+     * Raw bytes of a screenshot / looked-at element, or null.
+     */
+    public function shotBytes(): ?string
+    {
+        if (empty($this->shot['base64'])) {
+            return null;
+        }
+        $bytes = base64_decode($this->shot['base64'], true);
+
+        return $bytes === false || $bytes === '' ? null : $bytes;
     }
 
     /**

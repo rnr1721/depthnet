@@ -4,7 +4,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { createNetGuard } from './netguard.js';
 import { startGuardProxy } from './guardproxy.js';
-import { pageSnapshot, pageFind } from './snapshot.js';
+import { pageSnapshot, pageFind, drawMarks, removeMarks } from './snapshot.js';
 
 const app = express();
 app.use(express.json());
@@ -16,6 +16,8 @@ const SNAPSHOT_TEXT_LIMIT = parseInt(process.env.SNAPSHOT_TEXT_LIMIT || '3000');
 const SNAPSHOT_LINKS_LIMIT = parseInt(process.env.SNAPSHOT_LINKS_LIMIT || '30');
 const EXECUTABLE_PATH = process.env.BROWSER_EXECUTABLE_PATH || undefined; // dev/testing only
 const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const FULL_PAGE_MAX_HEIGHT = 6000; // px — a full-page screenshot is cut here
+const SHOT_QUALITY = 70;           // JPEG
 const STORAGE_DIR = process.env.BROWSER_STORAGE_DIR || '/data/sessions';
 const PERSIST = !/^(0|false|no)$/i.test(process.env.BROWSER_PERSIST_SESSIONS || 'true');
 
@@ -275,6 +277,7 @@ async function createSession(sessionId) {
         proxy: null,
         restoreUrl: '',
         tabOpened: false,
+        quietPages: 0,
     };
 
     // All traffic of this context goes through its own guard proxy (so blocks
@@ -321,6 +324,11 @@ async function createSession(sessionId) {
     // New tabs / popups (OAuth "Sign in with…", target=_blank) become the
     // active tab; the agent is told, and can go back with `tab`.
     context.on('page', (newPage) => {
+        if (session.quietPages > 0) {
+            // A helper tab of ours (look fetching an original image) — not the agent's.
+            session.quietPages--;
+            return;
+        }
         console.log(`[session] new tab opened in ${sessionId}, switching active page`);
         bindPage(session, newPage);
         session.page = newPage;
@@ -478,6 +486,7 @@ function limitsOf(session) {
         linksLimit: int(o.linksLimit, SNAPSHOT_LINKS_LIMIT, 5, 300),
         buttonsLimit: 25,
         inputsLimit: 25,
+        imagesLimit: 10,
     };
 }
 
@@ -504,6 +513,64 @@ async function snapshotWithMeta(page, opts = {}) {
     const pages = session?.context ? session.context.pages() : [page];
     const tabs = pages.length > 1 ? { tabCount: pages.length, tabActive: pages.indexOf(page) + 1 } : {};
     return { title, url, ...(status ? { status } : {}), ...tabs, ...snapshot };
+}
+
+// ── Screenshots ──────────────────────────────────────────────────────────────
+
+/**
+ * Take a screenshot of the page, with the numbers of the latest snapshot
+ * drawn on (marks), as JPEG.
+ *
+ * @param {import('playwright').Page} page
+ * @param {{ full?: boolean, marks?: boolean }} opts
+ * @returns {Promise<{ mime: string, base64: string, bytes: number, kind: string, marks: number }>}
+ */
+async function captureShot(page, { full = false, marks = true } = {}) {
+    let drawn = 0;
+    if (marks) drawn = await page.evaluate(drawMarks, { fullPage: full }).catch(() => 0);
+    try {
+        let buf;
+        if (full) {
+            const { w, h } = await page.evaluate(() => ({
+                w: document.documentElement.clientWidth || window.innerWidth,
+                h: document.documentElement.scrollHeight,
+            }));
+            buf = await page.screenshot({
+                type: 'jpeg', quality: SHOT_QUALITY, fullPage: true,
+                clip: { x: 0, y: 0, width: w, height: Math.min(h, FULL_PAGE_MAX_HEIGHT) },
+                timeout: 20000,
+            });
+        } else {
+            buf = await page.screenshot({ type: 'jpeg', quality: SHOT_QUALITY, timeout: 15000 });
+        }
+        return { mime: 'image/jpeg', base64: buf.toString('base64'), bytes: buf.length, kind: full ? 'full' : 'viewport', marks: drawn };
+    } finally {
+        if (marks) await page.evaluate(removeMarks).catch(() => { });
+    }
+}
+
+/**
+ * The original file of an <img>, fetched in a helper tab of the same
+ * session: same cookies, same network guard and domain policy.
+ *
+ * @returns {Promise<{ mime: string, base64: string, bytes: number } | null>}
+ */
+async function fetchOriginalImage(session, src) {
+    session.quietPages++;
+    const tmp = await session.context.newPage();
+    try {
+        const resp = await tmp.goto(src, { waitUntil: 'commit', timeout: 15000 });
+        if (!resp || !resp.ok()) return null;
+        const mime = (resp.headers()['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (!mime.startsWith('image/') || mime === 'image/svg+xml') return null;
+        const body = await resp.body();
+        if (!body.length || body.length > IMAGE_MAX_BYTES) return null;
+        return { mime, base64: body.toString('base64'), bytes: body.length };
+    } catch (_) {
+        return null;
+    } finally {
+        await tmp.close().catch(() => { });
+    }
 }
 
 // ── Selector resolution (numbered handle OR raw selector/text) ────────────────
@@ -821,6 +888,51 @@ const actions = {
     },
 
     /**
+     * Screenshot of the page — what is on screen, or the whole page (cut at
+     * FULL_PAGE_MAX_HEIGHT) — with the snapshot's numbers drawn on, plus the
+     * snapshot itself so picture and numbers match.
+     */
+    async screenshot(page, { full = false, marks = true }) {
+        const snap = await snapshotWithMeta(page);
+        const shot = await captureShot(page, { full: !!full, marks: marks !== false });
+        return { shot, ...snap };
+    },
+
+    /**
+     * Look at one element: for an <img> shown smaller than it is, its original
+     * file; otherwise a screenshot of the element (canvas, chart, svg, any box).
+     */
+    async look(page, { selector }, _sessionId, session) {
+        if (!selector) throw new Error('selector is required');
+        const { locator } = resolveTarget(page, selector);
+
+        const info = await locator.evaluate(el => {
+            const r = el.getBoundingClientRect();
+            return {
+                tag: el.tagName,
+                src: el.tagName === 'IMG' ? (el.currentSrc || el.src || '') : '',
+                natural: el.tagName === 'IMG' ? el.naturalWidth || 0 : 0,
+                width: r.width,
+                label: (el.getAttribute('alt') || el.getAttribute('aria-label') || el.getAttribute('title')
+                    || (el.innerText || '').trim()).replace(/\s+/g, ' ').slice(0, 80),
+            };
+        }, null, { timeout: 10000 });
+
+        let shot = null;
+        if (info.tag === 'IMG' && /^https?:/i.test(info.src) && info.natural > info.width * 1.3) {
+            const orig = await fetchOriginalImage(session, info.src);
+            if (orig) shot = { ...orig, kind: 'original' };
+        }
+        if (!shot) {
+            await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => { });
+            const buf = await locator.screenshot({ type: 'jpeg', quality: 80, timeout: 10000 });
+            shot = { mime: 'image/jpeg', base64: buf.toString('base64'), bytes: buf.length, kind: 'element' };
+        }
+
+        return { looked: selector, lookLabel: info.label, shot };
+    },
+
+    /**
      * List the open tabs of this session.
      */
     async tabs(page, _args, _sessionId, session) {
@@ -876,6 +988,9 @@ const actions = {
 
 // Actions that don't need a live browser page
 const PAGELESS_ACTIONS = new Set(['ping', 'close']);
+
+// Actions after which "auto" vision attaches a screenshot.
+const AUTO_SHOT_ACTIONS = new Set(['open', 'click', 'type', 'press', 'scroll', 'back', 'select', 'check', 'find', 'tab']);
 
 /**
  * Playwright errors carry a multi-line "Call log" with ANSI colours — noise
@@ -967,6 +1082,13 @@ async function runAction(sessionId, action, handler, args, policy, options) {
     if (session.blocked.length > before && result && 'links' in result) {
         // We just left a forbidden page — the snapshot taken there is stale.
         result = { ...result, image: undefined, ...(await snapshotWithMeta(session.page)) };
+    }
+
+    // Auto screenshots (vision mode "auto"): after actions that change what is
+    // on screen, attach a picture with the numbers of the snapshot just taken.
+    if (session.options.autoShot && AUTO_SHOT_ACTIONS.has(action)
+        && result && 'links' in result && !result.shot && !result.image && !result.textOnly) {
+        result.shot = await captureShot(session.page, { full: false, marks: true }).catch(() => undefined);
     }
 
     const blocked = blockedSummary(session);

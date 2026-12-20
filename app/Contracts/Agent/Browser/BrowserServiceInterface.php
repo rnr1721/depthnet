@@ -80,6 +80,19 @@ interface BrowserServiceInterface
     public function check(string $sessionId, string $target, bool $checked = true): BrowserResult;
 
     /**
+     * Screenshot of what is on screen ($full: the whole page, cut at a
+     * maximum height), with the snapshot's numbers drawn on; the snapshot
+     * comes with it.
+     */
+    public function screenshot(string $sessionId, bool $full = false): BrowserResult;
+
+    /**
+     * Picture of one element: an image's original file, or a screenshot of
+     * the element.
+     */
+    public function look(string $sessionId, string $target): BrowserResult;
+
+    /**
      * List the session's open tabs.
      */
     public function tabs(string $sessionId): BrowserResult;

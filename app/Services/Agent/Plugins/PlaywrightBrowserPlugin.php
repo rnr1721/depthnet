@@ -41,8 +41,17 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         'brave'      => ['label' => 'Brave',      'url' => 'https://search.brave.com/search?q='],
     ];
 
-    /** Max image size we are willing to download and send to vision (bytes). */
-    private const VISION_MAX_BYTES = 10 * 1024 * 1024;
+    private const VISION_MODES = [
+        'off'       => 'Off',
+        'on_demand' => 'On demand — screenshot and look commands',
+        'auto'      => 'Auto — a screenshot after every page change',
+    ];
+
+    /** What a describe-mode vision model is told about a browser screenshot. */
+    private const SHOT_QUERY = 'This is a screenshot of a web page seen by an AI agent. Pink outlines with '
+        . 'numbered pink labels mark the elements the agent can act on; the numbers match its element list. '
+        . 'Describe the layout and what is visible — headings, main content, dialogs, errors, images — and name '
+        . 'the numbers of the important controls. Be concise.';
 
     public function __construct(
         protected LoggerInterface $logger,
@@ -70,7 +79,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $engine = self::SEARCH_ENGINES[$config['search_engine'] ?? 'google']['label'] ?? 'Google';
 
         $instructions = [
-            'The browser returns a numbered snapshot. Each input, button and link has a number in [brackets].',
+            'The browser returns a numbered snapshot. Each input, button, link and image has a number in [brackets].',
             'Act on elements BY THEIR NUMBER — this is the reliable way. Example: [browser click]3[/browser] clicks element [3].',
             'You may also use a CSS selector or text= if you must, but numbers are preferred and survive page changes.',
             '',
@@ -95,6 +104,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'Read text further:  [browser read][/browser]   (next part of the page text, no element lists)   [browser read]3[/browser]   (part 3)',
             'Find on page:       [browser find]delivery terms[/browser]   (like Ctrl+F; "text | 2" for the 2nd match)',
             'Go back:            [browser back][/browser]',
+            ...$this->visionInstructions($config),
             'Tabs:               [browser tabs][/browser]   (list)   [browser tab]1[/browser]   (switch)   [browser tab]close 2[/browser]',
             'Close session:      [browser close][/browser]   (also logs out of every site)',
             '',
@@ -109,6 +119,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $engine = self::SEARCH_ENGINES[$config['search_engine'] ?? 'google']['label'] ?? 'Google';
 
         $methods = ['open', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'tabs', 'tab', 'close'];
+        if ($this->visionMode($config) !== 'off') {
+            array_splice($methods, 2, 0, ['screenshot', 'look']);
+        }
         if ($searchEnabled) {
             // place 'search' right after 'open'
             array_splice($methods, 1, 0, 'search');
@@ -131,6 +144,10 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'scroll: pixels to scroll, e.g. "500"; negative scrolls up. The snapshot text then starts at what is on screen.',
             'read: empty = the page text right after what was shown; a number = that part. Text only, no element lists.',
             'find: text to find on the page (like Ctrl+F); "text | 2" scrolls to the 2nd match.',
+            ...($this->visionMode($config) !== 'off' ? [
+                'screenshot: empty = what is on screen, "full" = the whole page; element numbers are drawn on the picture.',
+                'look: element or image NUMBER — shows you that picture (an image in its original size) or element.',
+            ] : []),
             'tabs: leave empty — lists open tabs. tab: "2" switches to tab 2, "close" closes the active tab, "close 2" closes tab 2.',
             'back: leave empty. close: leave empty — ends the session and logs out of every site.',
         ]);
@@ -140,7 +157,8 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'description' => 'Persistent Playwright browser with session memory. '
                 . 'Sessions survive across thinking cycles. Each preset gets its own session. '
                 . 'The page is returned as a numbered snapshot — act on elements by their number. '
-                . 'Opening a direct image URL returns a vision description of the image.'
+                . 'Opening a direct image URL shows you the image.'
+                . ($this->visionMode($config) === 'auto' ? ' Each page change comes with a screenshot.' : '')
                 . ($searchEnabled ? '' : ' Direct search is disabled; open the search engine as a normal page instead for searching.'),
             'parameters'  => [
                 'type'       => 'object',
@@ -182,7 +200,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function getSelfClosingTags(): array
     {
-        return ['snapshot', 'back', 'close', 'read', 'tabs'];
+        return ['snapshot', 'back', 'close', 'read', 'tabs', 'screenshot'];
     }
 
     /**
@@ -265,6 +283,16 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 'value'       => 30,
                 'required'    => false,
             ],
+            'vision_mode' => [
+                'type'        => 'select',
+                'label'       => 'Browser vision',
+                'description' => 'Needs the vision capability of the preset. On demand: the agent takes screenshots '
+                    . 'and looks at images when it wants to. Auto: every page change also sends a screenshot — '
+                    . 'the agent sees each page, at the cost of an image per step.',
+                'options'     => self::VISION_MODES,
+                'value'       => 'on_demand',
+                'required'    => false,
+            ],
             'search_engine' => [
                 'type'    => 'select',
                 'label'   => 'Search Engine',
@@ -284,6 +312,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'request_timeout' => 60,
             'text_limit'      => 3000,
             'links_limit'     => 30,
+            'vision_mode'     => 'on_demand',
             'allowed_domains' => '',
             'blocked_domains' => '',
             'search_engine'   => 'google',
@@ -351,7 +380,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         }
 
         $result = $this->service($context)->open($this->sessionId($context), $url);
-        $rendered = $this->render($result);
+        $rendered = $this->out($context, $result);
 
         // A direct image link: the service hands back the bytes it received
         // (same session, same network guard), and we pass them through vision.
@@ -382,12 +411,12 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             ?? self::SEARCH_ENGINES['google']['url'];
         $url = $base . urlencode($query);
 
-        return $this->render($this->service($context)->open($this->sessionId($context), $url));
+        return $this->out($context, $this->service($context)->open($this->sessionId($context), $url));
     }
 
     public function snapshot(string $content, PluginExecutionContext $context): string
     {
-        return $this->render($this->service($context)->snapshot($this->sessionId($context)));
+        return $this->out($context, $this->service($context)->snapshot($this->sessionId($context)));
     }
 
     public function click(string $content, PluginExecutionContext $context): string
@@ -397,7 +426,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: nothing to click. Provide the element number from the snapshot, e.g. 3.';
         }
 
-        return $this->render($this->service($context)->click($this->sessionId($context), $target));
+        return $this->out($context, $this->service($context)->click($this->sessionId($context), $target));
     }
 
     /**
@@ -416,7 +445,8 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: expected "NUMBER | text" (optionally "| submit"), e.g. 2 | john@mail.com | submit';
         }
 
-        return $this->render(
+        return $this->out(
+            $context,
             $this->service($context)->type($this->sessionId($context), $target, $text, $submit)
         );
     }
@@ -428,7 +458,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: key name cannot be empty (e.g. Enter, Tab, Escape).';
         }
 
-        return $this->render($this->service($context)->press($this->sessionId($context), $key));
+        return $this->out($context, $this->service($context)->press($this->sessionId($context), $key));
     }
 
     public function scroll(string $content, PluginExecutionContext $context): string
@@ -436,7 +466,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $content = trim($content);
         $pixels = $content === '' ? 500 : (int) $content;
 
-        return $this->render($this->service($context)->scroll($this->sessionId($context), $pixels));
+        return $this->out($context, $this->service($context)->scroll($this->sessionId($context), $pixels));
     }
 
     /**
@@ -449,7 +479,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: expected "NUMBER | option text", e.g. 4 | Ukraine';
         }
 
-        return $this->render($this->service($context)->select($this->sessionId($context), $parts[0], $parts[1]));
+        return $this->out($context, $this->service($context)->select($this->sessionId($context), $parts[0], $parts[1]));
     }
 
     public function check(string $content, PluginExecutionContext $context): string
@@ -459,7 +489,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: provide the checkbox number from the snapshot, e.g. 5.';
         }
 
-        return $this->render($this->service($context)->check($this->sessionId($context), $target, true));
+        return $this->out($context, $this->service($context)->check($this->sessionId($context), $target, true));
     }
 
     public function uncheck(string $content, PluginExecutionContext $context): string
@@ -469,7 +499,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: provide the checkbox number from the snapshot, e.g. 5.';
         }
 
-        return $this->render($this->service($context)->check($this->sessionId($context), $target, false));
+        return $this->out($context, $this->service($context)->check($this->sessionId($context), $target, false));
     }
 
     /**
@@ -480,7 +510,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $content = trim($content);
         $part = ctype_digit($content) && (int) $content > 0 ? (int) $content : null;
 
-        return $this->render($this->service($context)->read($this->sessionId($context), $part));
+        return $this->out($context, $this->service($context)->read($this->sessionId($context), $part));
     }
 
     /**
@@ -498,12 +528,41 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: what should I find? e.g. delivery terms';
         }
 
-        return $this->render($this->service($context)->find($this->sessionId($context), $content, $nth));
+        return $this->out($context, $this->service($context)->find($this->sessionId($context), $content, $nth));
+    }
+
+    /**
+     * "" → what is on screen; "full" → the whole page.
+     */
+    public function screenshot(string $content, PluginExecutionContext $context): string
+    {
+        if ($this->visionMode($context->config) === 'off') {
+            return 'Error: browser vision is off for this preset.';
+        }
+        $full = strtolower(trim($content)) === 'full';
+
+        return $this->out($context, $this->service($context)->screenshot($this->sessionId($context), $full));
+    }
+
+    /**
+     * "4" → picture of element / image 4.
+     */
+    public function look(string $content, PluginExecutionContext $context): string
+    {
+        if ($this->visionMode($context->config) === 'off') {
+            return 'Error: browser vision is off for this preset.';
+        }
+        $target = trim($content);
+        if ($target === '') {
+            return 'Error: give the number of the image or element to look at, e.g. 4.';
+        }
+
+        return $this->out($context, $this->service($context)->look($this->sessionId($context), $target));
     }
 
     public function tabs(string $content, PluginExecutionContext $context): string
     {
-        return $this->render($this->service($context)->tabs($this->sessionId($context)));
+        return $this->out($context, $this->service($context)->tabs($this->sessionId($context)));
     }
 
     /**
@@ -516,11 +575,11 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         if (preg_match('/^close(?:\s+(\d+))?$/', $content, $m)) {
             $index = isset($m[1]) ? (int) $m[1] : null;
 
-            return $this->render($this->service($context)->tab($this->sessionId($context), $index, true));
+            return $this->out($context, $this->service($context)->tab($this->sessionId($context), $index, true));
         }
 
         if (ctype_digit($content) && (int) $content > 0) {
-            return $this->render($this->service($context)->tab($this->sessionId($context), (int) $content));
+            return $this->out($context, $this->service($context)->tab($this->sessionId($context), (int) $content));
         }
 
         return 'Error: expected a tab number ("2"), "close" or "close 2". `tabs` lists the open tabs.';
@@ -528,12 +587,12 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function back(string $content, PluginExecutionContext $context): string
     {
-        return $this->render($this->service($context)->back($this->sessionId($context)));
+        return $this->out($context, $this->service($context)->back($this->sessionId($context)));
     }
 
     public function close(string $content, PluginExecutionContext $context): string
     {
-        return $this->render($this->service($context)->close($this->sessionId($context)));
+        return $this->out($context, $this->service($context)->close($this->sessionId($context)));
     }
 
     // ── Type argument parsing ─────────────────────────────────────────────────
@@ -578,6 +637,116 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
     }
 
     // ── Rendering BrowserResult → agent text ──────────────────────────────────
+
+    /**
+     * Render a result for the agent and hand any screenshot / looked-at
+     * picture to vision.
+     */
+    private function out(PluginExecutionContext $context, BrowserResult $result): string
+    {
+        $text = $this->render($result);
+        $seen = $result->ok ? $this->attachShot($result, $context) : '';
+
+        return $seen !== '' ? $text . "\n\n" . $seen : $text;
+    }
+
+    /**
+     * Native vision: the picture goes to the model with its next input,
+     * carrying a short description so that, once it ages out of view, it is
+     * remembered as "screenshot of …" instead of being sent for description.
+     * Otherwise the vision service describes it.
+     */
+    private function attachShot(BrowserResult $result, PluginExecutionContext $context): string
+    {
+        $bytes = $result->shotBytes();
+        if ($bytes === null) {
+            return '';
+        }
+
+        $preset = $context->preset;
+        if (!$this->vision->isAvailable($preset)) {
+            return '👁 Vision: not configured for this preset — picture taken but not analysed.';
+        }
+
+        $shot  = $result->shot ?? [];
+        $kind  = (string) ($shot['kind'] ?? 'viewport');
+        $mime  = (string) ($shot['mime'] ?? 'image/jpeg');
+        $ext   = $mime === 'image/png' ? 'png' : ($mime === 'image/webp' ? 'webp' : 'jpg');
+        $where = $result->snapshot ? $this->pageLabel($result->snapshot) : '';
+
+        if (in_array($kind, ['element', 'original'], true)) {
+            $name  = 'browser-look.' . $ext;
+            $desc  = 'Picture of an element of a web page' . ($result->confirmation ? ' (' . $result->confirmation . ')' : '');
+            $query = null;
+        } else {
+            $name  = ($kind === 'full' ? 'page-full.' : 'screenshot.') . $ext;
+            $desc  = 'Browser screenshot' . ($where !== '' ? ' of ' . $where : '');
+            $query = !empty($shot['marks']) ? self::SHOT_QUERY : null;
+        }
+
+        try {
+            $image = ImageData::fromBinary($bytes, $mime, 'browser:screenshot');
+
+            $ref = $this->nativeImages->capture($image, $name, $preset);
+            if ($ref !== null) {
+                $ref['description'] = $desc;
+                $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, [$ref]);
+
+                $marks = !empty($shot['marks']) ? ' Pink labels on it are the element numbers.' : '';
+                return "👁 Picture attached to your next input as \"{$ref['name']}\".{$marks}";
+            }
+
+            $vision = $this->vision->describeResult($image, $query, $preset);
+
+            return $vision->success
+                ? '👁 Vision: ' . $vision->text
+                : '👁 Vision error: ' . ($vision->error ?? 'unknown error');
+        } catch (\Throwable $e) {
+            $this->logger->warning('Browser screenshot vision failed: ' . $e->getMessage());
+            return '👁 Vision: picture analysis failed.';
+        }
+    }
+
+    /**
+     * "Title — host/path": no query string, which may carry tokens.
+     */
+    private function pageLabel(BrowserSnapshot $s): string
+    {
+        $host = (string) parse_url($s->url, PHP_URL_HOST);
+        $path = (string) parse_url($s->url, PHP_URL_PATH);
+        $where = $host !== '' ? $host . $path : '';
+        $title = trim($s->title);
+
+        return trim($title . ($where !== '' ? ' — ' . $where : ''), ' —');
+    }
+
+    private function visionMode(array $config): string
+    {
+        $mode = (string) ($config['vision_mode'] ?? 'on_demand');
+
+        return array_key_exists($mode, self::VISION_MODES) ? $mode : 'on_demand';
+    }
+
+    /**
+     * @return string[]
+     */
+    private function visionInstructions(array $config): array
+    {
+        $mode = $this->visionMode($config);
+        if ($mode === 'off') {
+            return [];
+        }
+
+        $lines = [
+            'Screenshot:         [browser screenshot][/browser]   (what is on screen, numbers drawn on)   [browser screenshot]full[/browser]',
+            'Look at a picture:  [browser look]4[/browser]   (image or element 4 — images come in original size)',
+        ];
+        if ($mode === 'auto') {
+            $lines[] = 'Each page change also brings a screenshot with the element numbers drawn on.';
+        }
+
+        return $lines;
+    }
 
     private function render(BrowserResult $result): string
     {
@@ -657,6 +826,8 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 fn ($b) => "  [{$b->ref}] {$b->label}" . ($b->disabled ? '  (disabled)' : ''));
             $this->appendList($lines, 'Links', $s->links, $s->linksTotal,
                 fn ($l) => "  [{$l->ref}] {$l->label}  →  {$l->url}");
+            $this->appendList($lines, 'Images', $s->images, $s->imagesTotal,
+                fn ($im) => "  [{$im->ref}] {$im->label}" . ($im->size ? "  ({$im->size})" : ''));
         }
 
         if ($s->isScrollable()) {
@@ -840,6 +1011,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             '  browser press Enter',
             '  browser scroll 500',
             '  browser read               (more page text)',
+            '  browser screenshot [full]  /  browser look 4',
             '  browser find text',
             '  browser back',
             '  browser tabs / tab 2 / tab close 2',

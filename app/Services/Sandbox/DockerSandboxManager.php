@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services\Sandbox;
 
+use App\Contracts\Sandbox\SandboxBackendInterface;
+use App\Services\Sandbox\DTO\SandboxBackendInfo;
+use App\Services\Sandbox\Support\EnvironmentProbe;
+use App\Services\Sandbox\Support\LocalTreeCopy;
 use App\Contracts\Sandbox\{
     SandboxManagerInterface
 };
@@ -24,8 +28,10 @@ use Psr\Log\LoggerInterface;
  * Manages Docker containers through a dedicated sandbox-manager container
  * that has access to the Docker daemon via socket mount.
  */
-class DockerSandboxManager implements SandboxManagerInterface
+class DockerSandboxManager implements SandboxBackendInterface
 {
+    use LocalTreeCopy;
+
     use SandboxLoggerTrait;
 
     public function __construct(
@@ -845,6 +851,67 @@ class DockerSandboxManager implements SandboxManagerInterface
     /**
      * @inheritDoc
      */
+    // ── Backend identity ─────────────────────────────────────────────────────
+
+    public function key(): string
+    {
+        return 'docker';
+    }
+
+    public function isEnabled(): bool
+    {
+        return (bool) $this->config->get('sandbox.backends.docker.enabled', false);
+    }
+
+    /**
+     * Docker names and ids never contain ':' — ids with a "key:" prefix belong
+     * to other backends.
+     */
+    public function ownsSandbox(string $sandboxId): bool
+    {
+        return !str_contains($sandboxId, ':');
+    }
+
+    public function info(): SandboxBackendInfo
+    {
+        $sec = (array) $this->config->get('sandbox.backends.docker.security', []);
+
+        $watch = [
+            'Every sandbox shares the host kernel: a kernel exploit escapes the container.',
+            'Sandboxes join the DepthNet docker network: services on it are reachable from inside.',
+        ];
+        if (!empty($sec['privileged'])) {
+            $watch[] = 'SANDBOX_ENABLE_PRIVILEGED is on: a privileged container is close to root on the host.';
+        }
+        if (!empty($sec['sys_admin'])) {
+            $watch[] = 'SANDBOX_ENABLE_SYS_ADMIN is on: CAP_SYS_ADMIN allows mounts and many escapes.';
+        }
+        if (($sec['mode'] ?? 'permissive') === 'permissive') {
+            $watch[] = 'SANDBOX_SECURITY_MODE=permissive: fine for one trusted owner, tighten it for shared installs.';
+        }
+
+        return new SandboxBackendInfo(
+            key: 'docker',
+            name: 'Docker container',
+            description: 'A container on the DepthNet host, created from a template (sandboxes/templates). '
+                . 'The default: disposable, resettable, nothing to prepare.',
+            isolation: SandboxBackendInfo::ISOLATION_CONTAINER,
+            securityNotes: [
+                'pros'  => [
+                    'Separated from DepthNet files, keys and database.',
+                    'Reset or destroy at any time; templates make it reproducible.',
+                    'Memory and CPU limits per sandbox.',
+                ],
+                'cons'  => [
+                    'Runs on the same machine as DepthNet.',
+                    'Needs Docker and the sandbox-manager container.',
+                ],
+                'watch' => $watch,
+            ],
+            requirements: ['required' => [], 'recommended' => []],
+        );
+    }
+
     public function getHomeDirectory(string $sandboxId): string
     {
         return self::SANDBOX_HOME;
@@ -922,33 +989,60 @@ class DockerSandboxManager implements SandboxManagerInterface
      */
     public function probe(string $sandboxId): array
     {
-        // Read-only. Every line is key=value; anything missing stays ''.
-        $script = <<<'SH'
-. /etc/os-release 2>/dev/null; echo "os=${PRETTY_NAME:-}"
-echo "python=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null)"
-if command -v pip3 >/dev/null 2>&1; then echo pip=pip3; elif python3 -m pip --version >/dev/null 2>&1; then echo pip=module; else echo pip=none; fi
-echo "node=$(node --version 2>/dev/null)"
-if sudo -n true >/dev/null 2>&1; then echo sudo=1; else echo sudo=0; fi
-echo "venv=${VIRTUAL_ENV:-}"
-if [ -n "${VIRTUAL_ENV:-}" ]; then if [ -w "$VIRTUAL_ENV" ]; then echo venv_writable=1; else echo venv_writable=0; fi; fi
-if grep -qs ' /tmp .*noexec' /proc/mounts; then echo tmp_noexec=1; else echo tmp_noexec=0; fi
-echo "mem_limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null)"
-echo "home=$HOME"
-if [ -f "$HOME/.bashrc" ]; then echo bashrc=1; else echo bashrc=0; fi
-SH;
-
-        $result = $this->executeCommand($sandboxId, $script, 'sandbox-user', 20);
+        $result = $this->executeCommand($sandboxId, EnvironmentProbe::script(), 'sandbox-user', 20);
         if ($result->exitCode !== 0 && trim($result->output) === '') {
             throw new SandboxException('Probe failed: ' . trim($result->error), 0, null, $sandboxId);
         }
 
-        $out = [];
-        foreach (preg_split('/\R/', $result->output) ?: [] as $line) {
-            if (preg_match('/^([a-z_]+)=(.*)$/', trim($line), $m)) {
-                $out[$m[1]] = trim($m[2]);
-            }
+        return EnvironmentProbe::parse($result->output);
+    }
+
+    public function putFile(string $sandboxId, string $localFile, string $remotePath): void
+    {
+        if (!is_file($localFile)) {
+            throw new SandboxException("Source file not found: {$localFile}", 0, null, $sandboxId);
         }
-        return $out;
+
+        $target = $this->localPathFor($sandboxId, $remotePath);
+        $dir    = dirname($target);
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new SandboxException("Cannot create {$dir}", 0, null, $sandboxId);
+        }
+
+        $tmp = $dir . '/.' . basename($target) . '.tmp-' . bin2hex(random_bytes(4));
+        if (!@copy($localFile, $tmp) || !@rename($tmp, $target)) {
+            @unlink($tmp);
+            throw new SandboxException("Cannot write {$remotePath}", 0, null, $sandboxId);
+        }
+        @chmod($target, 0644);
+    }
+
+    public function fetchFile(string $sandboxId, string $remotePath, string $localFile): void
+    {
+        $source = $this->localPathFor($sandboxId, $remotePath);
+        if (!is_file($source) || !@copy($source, $localFile)) {
+            throw new SandboxException("Cannot read {$remotePath}", 0, null, $sandboxId);
+        }
+    }
+
+    public function deleteFile(string $sandboxId, string $remotePath): bool
+    {
+        $path = $this->localPathFor($sandboxId, $remotePath);
+        if (is_dir($path) && !is_link($path)) {
+            return false;
+        }
+
+        return !file_exists($path) && !is_link($path) ? true : @unlink($path);
+    }
+
+    /** The bind mount: the app reads sandbox files in place. */
+    public function localPath(string $sandboxId, string $remotePath): ?string
+    {
+        try {
+            return $this->localPathFor($sandboxId, $remotePath);
+        } catch (SandboxException) {
+            return null;
+        }
     }
 
     /**
@@ -979,55 +1073,6 @@ SH;
         }
 
         return $home . '/' . $rel;
-    }
-
-    /** Recursive copy: regular files and dirs only; symlinks and excluded names skipped. */
-    private function copyTree(string $from, string $to, array $exclude): void
-    {
-        if (!@mkdir($to, 0755, true) && !is_dir($to)) {
-            throw new SandboxException("Cannot create {$to}");
-        }
-
-        foreach (scandir($from) ?: [] as $entry) {
-            if ($entry === '.' || $entry === '..' || isset($exclude[$entry])) {
-                continue;
-            }
-            $src = "{$from}/{$entry}";
-            $dst = "{$to}/{$entry}";
-
-            if (is_link($src)) {
-                continue;
-            }
-            if (is_dir($src)) {
-                $this->copyTree($src, $dst, $exclude);
-                continue;
-            }
-            if (!is_file($src)) {
-                continue;
-            }
-            if (!@copy($src, $dst)) {
-                throw new SandboxException("Cannot copy {$src}");
-            }
-            @chmod($dst, is_executable($src) ? 0755 : 0644);
-        }
-    }
-
-    /** rm -rf without following symlinks. Silent if the path does not exist. */
-    private function removeTree(string $path): void
-    {
-        if (is_link($path) || is_file($path)) {
-            @unlink($path);
-            return;
-        }
-        if (!is_dir($path)) {
-            return;
-        }
-        foreach (scandir($path) ?: [] as $entry) {
-            if ($entry !== '.' && $entry !== '..') {
-                $this->removeTree("{$path}/{$entry}");
-            }
-        }
-        @rmdir($path);
     }
 
     /**

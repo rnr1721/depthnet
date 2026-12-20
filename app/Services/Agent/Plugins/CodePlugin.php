@@ -13,6 +13,9 @@ use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
 use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
+use App\Contracts\Sandbox\SandboxManagerInterface;
+use App\Services\Agent\Code\DTO\LspLocation;
+use App\Services\Agent\Plugins\Support\CommandHint;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -27,7 +30,7 @@ use Psr\Log\LoggerInterface;
  *   - code      = sandbox workspace, structural file operations
  *
  * Requires a sandbox assigned to the preset.
- * All paths are relative to sandbox-user home (~/).
+ * All paths are relative to the sandbox home (~/).
  *
  * This class is the DepthNet protocol layer only: instructions, tool schema,
  * parsing the agent's text (EditRequestParser) and formatting answers.
@@ -46,6 +49,7 @@ class CodePlugin implements CommandPluginInterface
         protected LspServiceInterface $lspService,
         protected PluginMetadataServiceInterface $pluginMetadata,
         protected LoggerInterface $logger,
+        protected ?SandboxManagerInterface $sandboxManager = null,
     ) {
     }
 
@@ -296,7 +300,7 @@ class CodePlugin implements CommandPluginInterface
     public function tree(string $content, PluginExecutionContext $context): string
     {
         return $this->withSandbox($context, function (string $sandboxId, string $user) use ($content, $context) {
-            $path  = $this->normalizePath($content, $context) ?: '.';
+            $path  = $this->normalizePath($content ?: '.', $context);
             $depth = (int) $context->get('max_tree_depth', 4);
 
             return "[Tree: {$path}]\n" . $this->codeService->tree($sandboxId, $user, $path, $depth);
@@ -393,9 +397,9 @@ class CodePlugin implements CommandPluginInterface
                 return 'Error: search query required.';
             }
 
-            $searchPath = '.';
+            $searchPath = $this->normalizePath('.', $context);
             if ($modifier && str_starts_with($modifier, 'path:')) {
-                $searchPath = $this->normalizePath(trim(substr($modifier, 5)), $context) ?: '.';
+                $searchPath = $this->normalizePath(trim(substr($modifier, 5)) ?: '.', $context);
             }
 
             if ($this->codeService->pathType($sandboxId, $user, $searchPath) === 'NO') {
@@ -539,10 +543,19 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->ensureLspRunning($sandboxId, $context);
+        if ($lspError = $this->ensureLspRunning($sandboxId, $context)) {
+            return $lspError;
+        }
 
-        $path      = $this->normalizePath($content, $context) ?: '.';
+        $path      = $this->normalizePath($content ?: '.', $context);
         $locations = $this->lspService->symbols($sandboxId, $path, $this->sandboxUser($context), 10);
+
+        if (empty($locations)) {
+            return "No symbols found in {$path}.";
+        }
+
+        // A function's parameters and locals are noise in an outline.
+        $locations = array_values(array_filter($locations, fn (LspLocation $l) => !$l->isLocal()));
 
         if (empty($locations)) {
             return "No symbols found in {$path}.";
@@ -550,7 +563,12 @@ class CodePlugin implements CommandPluginInterface
 
         $lines = ["Symbols in {$path}:"];
         foreach ($locations as $i => $loc) {
-            $lines[] = "  [{$i}] {$loc->position()}";
+            $kind = $loc->kindName();
+            $name = $loc->context . ($kind !== '' ? " ({$kind})" : '');
+
+            $lines[] = $loc->context !== ''
+                ? "  [{$i}] {$name} — {$loc->position()}"
+                : "  [{$i}] {$loc->position()}";
         }
 
         return implode("\n", $lines);
@@ -570,7 +588,9 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->ensureLspRunning($sandboxId, $context);
+        if ($lspError = $this->ensureLspRunning($sandboxId, $context)) {
+            return $lspError;
+        }
 
         $path        = $this->normalizePath($content, $context) ?: '.';
         $diagnostics = $this->lspService->diagnostics($sandboxId, $path, $this->sandboxUser($context), 10);
@@ -589,20 +609,44 @@ class CodePlugin implements CommandPluginInterface
 
     /**
      * Auto-start LSP if not running.
+     *
+     * Returns null when the LSP is up, otherwise an error for the agent. A
+     * failed start used to be swallowed, so every query that followed
+     * answered "No symbols found" / "No diagnostics issues found ✅" — an
+     * instrument that is down still reporting a clean result.
      */
-    private function ensureLspRunning(string $sandboxId, PluginExecutionContext $context): void
+    private function ensureLspRunning(string $sandboxId, PluginExecutionContext $context): ?string
     {
         $user = $this->sandboxUser($context);
 
-        if ($this->lspService->isRunning($sandboxId, $user, 5)) {
-            return;
+        $root    = rtrim($this->workspaceRoot($context), '/') ?: '/';
+        $running = $this->lspService->runningRoot($sandboxId, $user, 5);
+
+        if ($running !== null) {
+            // '' — a runner too old to say; keep it rather than restart each call.
+            if ($running === '' || rtrim($running, '/') === $root) {
+                return null;
+            }
+
+            // The workspace root moved (projectmap root): the server indexes
+            // one project, so start it over on the new one.
+            $this->lspService->stop($sandboxId, $user, 5);
         }
 
-        $result = $this->lspService->start($sandboxId, $user, 10, $this->workspaceRoot($context));
+        $result = $this->lspService->start($sandboxId, $user, 10, $root);
 
         if ($result->success) {
             $this->pluginMetadata->set($context->preset, 'code', 'lsp_language', $result->language);
+            return null;
         }
+
+        $reason = trim(preg_replace('/\s+/', ' ', (string) $result->message)) ?: 'unknown reason';
+
+        return "Error: LSP is not running, so no symbols/definitions/diagnostics are available — {$reason} "
+            . '(workspace root: ' . $this->workspaceRoot($context) . '). '
+            . 'The LSP needs a project marker in the root (e.g. pyproject.toml or requirements.txt for Python, '
+            . 'package.json, go.mod, composer.json…) and its language server installed. '
+            . 'Plain text search still works: ' . CommandHint::method($context->preset, $this->getName(), 'search', 'text') . '.';
     }
 
     /**
@@ -621,7 +665,9 @@ class CodePlugin implements CommandPluginInterface
             return 'Error: No running sandbox assigned.';
         }
 
-        $this->ensureLspRunning($sandboxId, $context);
+        if ($lspError = $this->ensureLspRunning($sandboxId, $context)) {
+            return $lspError;
+        }
 
         [$file, $symbol] = $this->splitModifier($content);
         $file   = $this->normalizePath($file, $context);
@@ -836,7 +882,45 @@ class CodePlugin implements CommandPluginInterface
     {
         $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
 
-        return is_string($root) && $root !== '' ? $root : '/home/sandbox-user';
+        return is_string($root) && $root !== '' ? $root : $this->sandboxHome($context);
+    }
+
+    /**
+     * Home of the preset's sandbox as its backend reports it; the Docker
+     * default when nothing is assigned or the backend can't say.
+     */
+    /**
+     * Home per preset, briefly cached: a command may normalize several paths,
+     * and the plugin instance can outlive a sandbox reassignment in a worker.
+     *
+     * @var array<int, array{home: string, at: int}>
+     */
+    private array $homeCache = [];
+
+    private function sandboxHome(PluginExecutionContext $context): string
+    {
+        $id     = (int) $context->preset->id;
+        $cached = $this->homeCache[$id] ?? null;
+
+        if ($cached === null || time() - $cached['at'] > 60) {
+            $cached = $this->homeCache[$id] = ['home' => $this->lookupSandboxHome($context), 'at' => time()];
+        }
+
+        return $cached['home'];
+    }
+
+    private function lookupSandboxHome(PluginExecutionContext $context): string
+    {
+        $sandboxId = $this->resolvesSandboxId($context);
+        if ($sandboxId === null || $this->sandboxManager === null) {
+            return '/home/sandbox-user';
+        }
+
+        try {
+            return rtrim($this->sandboxManager->getHomeDirectory($sandboxId), '/') ?: '/home/sandbox-user';
+        } catch (\Throwable) {
+            return '/home/sandbox-user';
+        }
     }
 
     /**
@@ -868,7 +952,7 @@ class CodePlugin implements CommandPluginInterface
     }
 
     /**
-     * Strip "key: " prefix and expand ~ to /home/sandbox-user.
+     * Strip "key: " prefix and expand ~ to the sandbox home.
      * Safe to call on any model-provided path input.
      */
     private function normalizePath(?string $input, PluginExecutionContext $context): string
@@ -880,15 +964,23 @@ class CodePlugin implements CommandPluginInterface
             $input = trim(preg_replace('/^[a-zA-Z_]+:\s+/', '', $input));
         }
 
-        if ($input === '' || $input === '.') {
+        if ($input === '') {
             return $input;
+        }
+
+        // "." is the workspace root, the same place relative paths resolve
+        // from, so `tree .` and `symbols calculator.py` agree on where they are.
+        if ($input === '.') {
+            $root = $this->pluginMetadata->get($context->preset, 'projectmap', 'workspace_root');
+
+            return is_string($root) && $root !== '' ? $this->normalizeAbsolutePath($root) : $input;
         }
 
         // 2. Expand ~
         if ($input === '~') {
-            $input = '/home/sandbox-user';
+            $input = $this->sandboxHome($context);
         } elseif (str_starts_with($input, '~/')) {
-            $input = '/home/sandbox-user/' . substr($input, 2);
+            $input = $this->sandboxHome($context) . '/' . substr($input, 2);
         }
 
         // 3. Resolve relative paths using workspace root (if available)

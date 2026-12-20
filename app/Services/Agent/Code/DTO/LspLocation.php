@@ -20,7 +20,33 @@ final readonly class LspLocation
         public int $line = 0,
         public int $col = 0,
         public string $context = '',
+        public int $kind = 0,
+        public int $containerKind = 0,
     ) {
+    }
+
+    /** LSP SymbolKind values worth naming in an outline. */
+    private const KINDS = [
+        2 => 'module', 3 => 'namespace', 4 => 'package', 5 => 'class', 6 => 'method',
+        7 => 'property', 8 => 'field', 9 => 'constructor', 10 => 'enum', 11 => 'interface',
+        12 => 'function', 13 => 'variable', 14 => 'constant', 22 => 'enum member',
+        23 => 'struct', 26 => 'type parameter',
+    ];
+
+    public function kindName(): string
+    {
+        return self::KINDS[$this->kind] ?? '';
+    }
+
+    /**
+     * A parameter or local: a variable/constant whose container is a
+     * function, method or constructor. Needs a runner that reports
+     * containers; with an older one nothing counts as local.
+     */
+    public function isLocal(): bool
+    {
+        return in_array($this->kind, [13, 14], true)
+            && in_array($this->containerKind, [6, 9, 12], true);
     }
 
     /**

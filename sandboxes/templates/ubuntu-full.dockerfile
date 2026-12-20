@@ -148,22 +148,36 @@ RUN echo 'set -g history-limit 10000' >> ~/.tmux.conf \
     && echo 'set -g status off' >> ~/.tmux.conf \
     && echo 'set -g default-terminal "screen-256color"' >> ~/.tmux.conf
 
+# Tools live OUTSIDE /home/sandbox-user: the sandbox home is a bind mount
+# from the host (empty on first start) that hides whatever the image put
+# there. The home itself is seeded from /opt/sandbox-home (see the end).
 # LSP Runner — universal language server manager
-RUN mkdir -p ~/.local/bin ~/.local/share \
-    && git clone --branch main https://github.com/rnr1721/lsp-runner.git ~/.local/share/lsp-runner \
-    && mkdir -p ~/.local/bin \
-    && printf '#!/bin/bash\nexec python3 ~/.local/share/lsp-runner/lsp_runner.py "$@"\n' > ~/.local/bin/lsp-runner \
-    && chmod +x ~/.local/bin/lsp-runner
+USER root
+RUN HOME=/root git clone --depth 1 --branch main https://github.com/rnr1721/lsp-runner.git /opt/lsp-runner \
+    && printf '#!/bin/bash\nexec python3 /opt/lsp-runner/lsp_runner.py "$@"\n' > /usr/local/bin/lsp-runner \
+    && chmod 755 /usr/local/bin/lsp-runner
 
-# Rust (Just to be)
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-
-# Pre-installed LSP servers (for speed)
-RUN npm install -g intelephense \
-    && npm install -g typescript-language-server \
-    && python3 -m pip install --user pyright \
-    && go install golang.org/x/tools/gopls@latest \
+# Rust (just to be) — toolchain in /opt, owned by the sandbox user so cargo
+# install still works at runtime.
+ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/opt/cargo
+ENV PATH="/opt/cargo/bin:${PATH}"
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | HOME=/root sh -s -- -y --no-modify-path \
     && rustup component add rust-analyzer \
+    && chown -R ${HOST_UID}:${HOST_GID} /opt/rust /opt/cargo
+
+# Pre-installed LSP servers (for speed), system-wide
+# HOME=/root: caches must not land (root-owned) in the sandbox user's home.
+# Retries: a single ECONNRESET from the registry used to fail the whole build.
+RUN HOME=/root npm install -g --prefix /usr/local --fetch-retries=5 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 intelephense typescript typescript-language-server pyright \
+    && HOME=/root GOPATH=/tmp/gopath GOBIN=/usr/local/bin go install golang.org/x/tools/gopls@latest \
+    && rm -rf /tmp/gopath /root/.npm /root/.cache \
     && echo 'LSP servers: intelephense (PHP), typescript-language-server (JS/TS), pyright (Python), gopls (Go), rust-analyzer (Rust)'
+USER sandbox-user
+
+# Snapshot of the prepared home (dotfiles, empty tool dirs). manager.sh copies
+# it into the live home on create/reset with cp -n: nothing is overwritten.
+USER root
+RUN mkdir -p /opt/sandbox-home && cp -a /home/sandbox-user/. /opt/sandbox-home/
+USER sandbox-user
 
 CMD ["bash"]

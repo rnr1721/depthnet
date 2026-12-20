@@ -74,7 +74,6 @@ USER sandbox-user
 ENV HOME=/home/sandbox-user
 WORKDIR /home/sandbox-user
 
-
 # tmux config: large scrollback buffer, no status bar noise
 RUN echo 'set -g history-limit 10000' >> ~/.tmux.conf \
     && echo 'set -g status off' >> ~/.tmux.conf \
@@ -86,11 +85,30 @@ RUN sudo apt-get update && sudo apt-get install -y \
     && sudo ln -sf /usr/bin/python3 /usr/bin/python \
     && sudo rm -rf /var/lib/apt/lists/*
 
+# Tools live OUTSIDE /home/sandbox-user: the sandbox home is a bind mount
+# from the host (empty on first start) that hides whatever the image put
+# there. The home itself is seeded from /opt/sandbox-home (see the end).
 # LSP Runner — universal language server manager
-RUN mkdir -p ~/.local/bin ~/.local/share \
-    && git clone --branch main https://github.com/rnr1721/lsp-runner.git ~/.local/share/lsp-runner \
-    && mkdir -p ~/.local/bin \
-    && printf '#!/bin/bash\nexec python3 ~/.local/share/lsp-runner/lsp_runner.py "$@"\n' > ~/.local/bin/lsp-runner \
-    && chmod +x ~/.local/bin/lsp-runner
+USER root
+RUN HOME=/root git clone --depth 1 --branch main https://github.com/rnr1721/lsp-runner.git /opt/lsp-runner \
+    && printf '#!/bin/bash\nexec python3 /opt/lsp-runner/lsp_runner.py "$@"\n' > /usr/local/bin/lsp-runner \
+    && chmod 755 /usr/local/bin/lsp-runner
+
+# Python language server for the LSP. The pip package brings its own
+# Node.js and pyright on first run — done here, into /opt, so the first
+# LSP start in a sandbox doesn't wait for a download (adds ~100 MB).
+ENV PYRIGHT_PYTHON_CACHE_DIR=/opt/pyright
+RUN apt-get update && apt-get install -y python3-pip && rm -rf /var/lib/apt/lists/* \
+    && HOME=/root python3 -m pip install --no-cache-dir pyright \
+    && (HOME=/root pyright --version || true) \
+    && mkdir -p /opt/pyright && chown -R ${HOST_UID}:${HOST_GID} /opt/pyright \
+    && echo 'LSP servers: pyright (Python)'
+USER sandbox-user
+
+# Snapshot of the prepared home (dotfiles, empty tool dirs). manager.sh copies
+# it into the live home on create/reset with cp -n: nothing is overwritten.
+USER root
+RUN mkdir -p /opt/sandbox-home && cp -a /home/sandbox-user/. /opt/sandbox-home/
+USER sandbox-user
 
 CMD ["bash"]

@@ -171,7 +171,18 @@ class SkillMdParser
         }
 
         if (class_exists(\Symfony\Component\Yaml\Yaml::class)) {
-            $data = \Symfony\Component\Yaml\Yaml::parse($yaml);
+            try {
+                $data = \Symfony\Component\Yaml\Yaml::parse($yaml);
+            } catch (\Symfony\Component\Yaml\Exception\ParseException $e) {
+                // Real-world SKILL.md files often carry an unquoted description
+                // with ": " inside ("Use when a task needs a shell: installing…").
+                // Strict YAML rejects it; quote such top-level values and retry.
+                $repaired = $this->quoteColonScalars($yaml);
+                if ($repaired === $yaml) {
+                    throw $e;
+                }
+                $data = \Symfony\Component\Yaml\Yaml::parse($repaired);
+            }
             if (!is_array($data)) {
                 throw new \RuntimeException('frontmatter is not a mapping');
             }
@@ -179,6 +190,28 @@ class SkillMdParser
         }
 
         return $this->miniYaml($yaml);
+    }
+
+    /**
+     * Quote top-level one-line scalars that contain ": " and are not already
+     * quoted, a flow collection or a block scalar. Nested lines are untouched.
+     */
+    private function quoteColonScalars(string $yaml): string
+    {
+        $lines = explode("\n", $yaml);
+
+        foreach ($lines as $i => $line) {
+            if (!preg_match('/^([A-Za-z_][\w-]*):[ \t]+(.+)$/', $line, $m)) {
+                continue;
+            }
+            $value = rtrim($m[2]);
+            if (!str_contains($value, ': ') || preg_match('/^[\'"\[{|>&*!]/', $value)) {
+                continue;
+            }
+            $lines[$i] = $m[1] . ': "' . addcslashes($value, '"\\') . '"';
+        }
+
+        return implode("\n", $lines);
     }
 
     /**

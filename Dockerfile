@@ -29,6 +29,7 @@ RUN apt-get update && apt-get install -y \
     lsof \
     tzdata \
     tree \
+    openssh-client \
     net-tools \
     iputils-ping \
     dnsutils \

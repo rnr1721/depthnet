@@ -41,6 +41,7 @@ class FileStorageServiceProvider extends ServiceProvider
         $this->app->singleton(SandboxFileStorageService::class, function ($app) {
             return new SandboxFileStorageService(
                 sandboxService: $app->make(PresetSandboxServiceInterface::class),
+                sandboxManager: $app->make(\App\Contracts\Sandbox\SandboxManagerInterface::class),
                 logger: $app->make(LoggerInterface::class),
             );
         });

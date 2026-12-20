@@ -453,7 +453,7 @@ const executeCode = async () => {
     form.value.errors = {};
 
     try {
-        const response = await axios.post(`/admin/sandboxes/${props.sandboxId}/execute-code`, {
+        const response = await axios.post(`/admin/sandboxes/${encodeURIComponent(props.sandboxId)}/execute-code`, {
             code: form.value.code,
             language: form.value.language,
             filename: form.value.filename || null,

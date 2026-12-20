@@ -52,4 +52,36 @@ interface AgentMessageServiceInterface
      * @param int $presetId
      */
     public function clearReplyTo(int $presetId): void;
+
+    /**
+     * Record that $replyToPresetId is owed the answer of $presetId, without a
+     * delivery. Used when a preset that still owes an answer forwards the work
+     * to a third one and does not wait itself: the third answers the original
+     * sender directly.
+     */
+    public function forwardReplyTo(int $presetId, int $replyToPresetId): void;
+
+    /**
+     * Put $caller to sleep until $target (or anyone) delivers to it.
+     *
+     * While awaiting, the caller does not self-continue and its loop does not
+     * schedule cycles. The first delivery to the caller wakes it; if none comes
+     * within $timeoutSeconds, it is woken with a note saying so.
+     */
+    public function beginAwait(AiPreset $caller, AiPreset $target, int $timeoutSeconds): void;
+
+    /**
+     * The pending await of $presetId: ['target_id', 'target_name', 'since',
+     * 'deadline', 'token'], or null.
+     */
+    public function getAwait(int $presetId): ?array;
+
+    /** Drop a pending await without waking anyone. */
+    public function clearAwait(int $presetId): void;
+
+    /**
+     * Wake an awaiting caller whose deadline passed (called by the timeout
+     * job). No-op when the await was already answered or replaced.
+     */
+    public function expireAwait(int $presetId, string $token): void;
 }

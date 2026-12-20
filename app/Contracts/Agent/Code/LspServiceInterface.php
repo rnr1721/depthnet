@@ -30,10 +30,10 @@ interface LspServiceInterface
      * @param  string $sandboxId
      * @param  string $user      Sandbox user to run commands as
      * @param  int    $timeout   Command timeout in seconds
-     * @param  string $workingDir Optional working directory for the LSP server (default: /home/sandbox-user)
+     * @param  string $workingDir Optional working directory for the LSP server (default: the sandbox home)
      * @return LspStartResult
      */
-    public function start(string $sandboxId, string $user, int $timeout, string $workingDir = '/home/sandbox-user'): LspStartResult;
+    public function start(string $sandboxId, string $user, int $timeout, ?string $workingDir = null): LspStartResult;
 
     /**
      * Stop the LSP server.
@@ -64,6 +64,12 @@ interface LspServiceInterface
      * @return bool
      */
     public function isRunning(string $sandboxId, string $user, int $timeout): bool;
+
+    /**
+     * Project root of the running LSP server: null when it isn't running,
+     * '' when the runner doesn't report one (older lsp-runner).
+     */
+    public function runningRoot(string $sandboxId, string $user, int $timeout): ?string;
 
     // ── Code Intelligence ─────────────────────────────────────────
 

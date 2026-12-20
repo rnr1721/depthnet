@@ -188,6 +188,16 @@ create_sandbox() {
         chmod 755 /home/sandbox-user
     " 2>/dev/null || log_warning "Could not fix container permissions"
 
+    # Seed the home from the image's snapshot. The bind mount above hides
+    # whatever the image put under /home/sandbox-user (.bashrc, .tmux.conf,
+    # tool dirs), so a fresh sandbox used to start with an empty home.
+    # cp -n never overwrites: a reset keeps the agent's own files.
+    docker exec "$container_name" bash -c "
+        if [ -d /opt/sandbox-home ]; then
+            cp -an /opt/sandbox-home/. /home/sandbox-user/ 2>/dev/null || true
+        fi
+    " 2>/dev/null || log_warning "Could not seed the home directory"
+
     # Initialize with README
     docker exec "$container_name" bash -c "
         echo 'Sandbox: $name' > /home/sandbox-user/README.txt &&
@@ -445,8 +455,12 @@ extract_container_config() {
     local container_name="$1"
     local config_file="/tmp/${container_name}_config.txt"
 
-    # Extract port mappings
-    local ports=$(docker port "$container_name" 2>/dev/null | awk -F':' '{print $2}' | awk -F'->' '{print $1}' | sort -u | tr '\n' ',' | sed 's/,$//')
+    # Extract port mappings from the container's configuration, not from
+    # `docker port`: that lists live bindings only, so a stopped sandbox lost
+    # its ports on reset, and its IPv6 lines ("[::]:8080") parsed to nothing.
+    local ports=$(docker inspect "$container_name" \
+        --format '{{range $p, $conf := .HostConfig.PortBindings}}{{range $conf}}{{.HostPort}} {{end}}{{end}}' 2>/dev/null \
+        | tr ' ' '\n' | sed '/^$/d' | sort -un | tr '\n' ',' | sed 's/,$//')
 
     # Extract image name to determine type
     local image=$(docker inspect "$container_name" --format '{{.Config.Image}}' 2>/dev/null)

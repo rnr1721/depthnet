@@ -1,13 +1,5 @@
 <?php
 
-$isSandboxEnvironment = (function () {
-    $profiles = env('COMPOSE_PROFILES');
-    return $profiles && (
-        str_contains($profiles, 'sandbox') ||
-        str_contains($profiles, 'full')
-    );
-})();
-
 return [
 
     'cycle_lock_ttl' => (int) env('AGENT_CYCLE_LOCK_TTL', 900),
@@ -37,6 +29,16 @@ return [
     */
     'rag' => [
         'formulation_timeout' => (int) env('RAG_FORMULATION_TIMEOUT', 30),
+    ],
+
+    /*
+    | Handoff await. A handoff waits for the reply by default: the caller sleeps
+    | (no self-continue, no loop cycles) and the first delivery back wakes it.
+    | Past this many seconds it is woken with a note. Capped below the reply-to
+    | lifetime (20 min). Per plugin: 'handoff_await' => false, 'handoff_await_timeout'.
+    */
+    'handoff' => [
+        'await_timeout' => (int) env('HANDOFF_AWAIT_TIMEOUT', 600),
     ],
 
     'engines' => [

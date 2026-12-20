@@ -15,12 +15,64 @@ namespace App\Services\Agent\Browser\DTO;
  */
 final class BrowserResult
 {
+    /**
+     * @param array<int, array{host: string, reason: string}> $blocked
+     *        hosts the network guard or the domain policy refused during the action
+     * @param array{mime: string, base64?: string, bytes: int, tooLarge?: bool}|null $image
+     *        the body of a directly opened image, as the browser received it
+     */
     private function __construct(
         public readonly bool $ok,
         public readonly ?BrowserSnapshot $snapshot = null,
         public readonly ?string $confirmation = null,
         public readonly ?string $error = null,
+        public readonly array $blocked = [],
+        public readonly ?array $image = null,
+        public readonly array $notes = [],
+        public readonly ?array $shot = null,
+        public readonly array $downloads = [],
     ) {
+    }
+
+    /**
+     * Same result with guard/policy blocks, an opened image and notices
+     * about the session (restored, new tab) attached.
+     *
+     * @param string[] $notes
+     */
+    /**
+     * @param array<int, array{id?: string, name?: string, size?: int, error?: string}> $downloads
+     *        files the action downloaded (waiting in the browser-service to be fetched)
+     */
+    public function withExtras(array $blocked, ?array $image, array $notes = [], ?array $shot = null, array $downloads = []): self
+    {
+        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image, $notes, $shot, $downloads);
+    }
+
+    /**
+     * Raw bytes of a screenshot / looked-at element, or null.
+     */
+    public function shotBytes(): ?string
+    {
+        if (empty($this->shot['base64'])) {
+            return null;
+        }
+        $bytes = base64_decode($this->shot['base64'], true);
+
+        return $bytes === false || $bytes === '' ? null : $bytes;
+    }
+
+    /**
+     * Raw bytes of a directly opened image, or null.
+     */
+    public function imageBytes(): ?string
+    {
+        if (empty($this->image['base64'])) {
+            return null;
+        }
+        $bytes = base64_decode($this->image['base64'], true);
+
+        return $bytes === false || $bytes === '' ? null : $bytes;
     }
 
     /**

@@ -156,9 +156,19 @@ services:
       - MAX_SESSIONS=${BROWSER_MAX_SESSIONS:-10}
       - SNAPSHOT_TEXT_LIMIT=${BROWSER_SNAPSHOT_TEXT_LIMIT:-3000}
       - SNAPSHOT_LINKS_LIMIT=${BROWSER_SNAPSHOT_LINKS_LIMIT:-30}
+      - BROWSER_ALLOW_PRIVATE_NETWORK=${BROWSER_ALLOW_PRIVATE_NETWORK:-false}
+      - BROWSER_PRIVATE_ALLOWLIST=${BROWSER_PRIVATE_ALLOWLIST:-}
+      - BROWSER_PERSIST_SESSIONS=${BROWSER_PERSIST_SESSIONS:-true}
+      - BROWSER_STORAGE_DIR=/data/sessions
+      - BROWSER_LOCALE=${BROWSER_LOCALE:-en-US}
+      - BROWSER_TIMEZONE=${BROWSER_TIMEZONE:-UTC}
+      - BROWSER_DOWNLOAD_MAX_MB=${BROWSER_DOWNLOAD_MAX_MB:-100}
     networks:
       - depthnet
     restart: unless-stopped
+    # Saved sessions (cookies, localStorage, IndexedDB) — logins survive restarts
+    volumes:
+      - browser_data:/data
     # Chrome needs /dev/shm larger than the default 64MB
     shm_size: '512mb'
     logging:
@@ -209,6 +219,7 @@ volumes:
   sandbox_shared:
   redis_data:
   voice_models:
+  browser_data:
 
 networks:
   depthnet:

@@ -19,11 +19,17 @@ use Psr\Log\LoggerInterface;
  */
 class BrowserService implements BrowserServiceInterface
 {
+    /**
+     * @param array{allowedDomains?: string[], blockedDomains?: string[]} $policy
+     *        the preset's domain policy; sent with every action so the
+     *        service enforces it on clicks, redirects and popups too
+     */
     public function __construct(
         protected HttpFactory $http,
         protected LoggerInterface $logger,
         protected string $serviceUrl,
         protected int $timeout = 60,
+        protected array $policy = [],
     ) {
         $this->serviceUrl = rtrim($this->serviceUrl, '/');
     }
@@ -101,6 +107,10 @@ class BrowserService implements BrowserServiceInterface
                     'sessionId' => $sessionId,
                     'action'    => $action,
                     'args'      => $args,
+                    'policy'    => [
+                        'allowedDomains' => array_values($this->policy['allowedDomains'] ?? []),
+                        'blockedDomains' => array_values($this->policy['blockedDomains'] ?? []),
+                    ],
                 ]);
 
             $data = $response->json();
@@ -113,7 +123,13 @@ class BrowserService implements BrowserServiceInterface
                 return BrowserResult::fail($data['error'] ?? 'unknown browser error');
             }
 
-            return $this->mapResult($action, $data);
+            $blocked = array_values(array_filter(
+                (array) ($data['blocked'] ?? []),
+                fn ($b) => is_array($b) && isset($b['host'], $b['reason'])
+            ));
+            $image = isset($data['image']['mime']) && is_array($data['image']) ? $data['image'] : null;
+
+            return $this->mapResult($action, $data)->withExtras($blocked, $image);
         } catch (\Throwable $e) {
             $this->logger->error('BrowserService::dispatch error', [
                 'action'  => $action,
@@ -154,7 +170,9 @@ class BrowserService implements BrowserServiceInterface
             isset($data['clickBlocked']) => "Could not click \"{$data['clickBlocked']}\": "
                                             . ($data['reason'] ?? 'element is covered by something on top.'),
             isset($data['clicked'])   => "Clicked: {$data['clicked']}",
-            isset($data['typed'])     => "Typed \"{$data['typed']}\" into {$data['into']}"
+            isset($data['typed'])     => (!empty($data['secret'])
+                                            ? "Typed a secret value into {$data['into']}"
+                                            : "Typed \"{$data['typed']}\" into {$data['into']}")
                                          . (!empty($data['submitted']) ? ' (submitted)' : ''),
             isset($data['pressed'])   => "Pressed: {$data['pressed']}",
             isset($data['scrolled'])  => "Scrolled {$data['scrolled']}px",

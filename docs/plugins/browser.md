@@ -31,8 +31,8 @@ Enable the **Browser** plugin in your preset settings and configure:
 | **Browser Service URL** | URL of the Playwright service. Default: `http://browser-service:3001`. |
 | **Enable direct search method** | Off by default. When off, the `search` command is hidden and the agent opens search engines as normal pages instead. Direct search-by-URL often trips captchas and confuses the agent, so leaving this off is usually more reliable. |
 | **Request Timeout (seconds)** | How long to wait for a browser action to complete (10–120). Default: `60`. |
-| **Allowed Domains** | Comma-separated whitelist. If set, only these domains can be visited. Leave empty to allow all. |
-| **Blocked Domains** | Comma-separated blacklist of domains the agent is not allowed to open. |
+| **Allowed Domains** | Comma-separated whitelist. If set, only these domains (and their subdomains) can be visited. Leave empty to allow all. |
+| **Blocked Domains** | Comma-separated blacklist of domains (and their subdomains) the agent is not allowed to open. |
 | **Search Engine** | Which engine the `search` command uses (Google, Bing, DuckDuckGo, Brave). Only relevant when direct search is enabled. |
 
 ## How the agent sees a page: numbered snapshots
@@ -94,7 +94,8 @@ The `type` command also accepts a legacy JSON form — `{"selector":"...","text"
 
 When the agent opens a URL that points straight at an image, Chromium shows it in its
 built-in viewer and the snapshot contains no pixels — just the title. The plugin
-detects this, downloads the image (up to 10 MB) and passes it to the preset's
+detects this, takes the image bytes the browser itself received (up to 10 MB — so
+cookies of the session apply and the network guard stays in front) and passes them to the preset's
 [vision capability](../capabilities/vision.md):
 
 - **Native driver** — the agent sees the image itself with its next input; the
@@ -104,6 +105,34 @@ detects this, downloads the image (up to 10 MB) and passes it to the preset's
 
 Only the file name from the URL path is used as the image label — query strings,
 which may carry access tokens, are never shown to the model or logged.
+
+## Network safety
+
+The browser-service runs on the same Docker network as the app, MySQL, Redis, the
+sandbox manager and phpMyAdmin, and its gateway leads to the host's LAN. A page — or
+an agent following instructions planted on a page — must not reach any of that.
+
+- **Private networks are closed.** Every connection of the browser goes through a
+  small guard proxy inside the service (`browser-service/guardproxy.js`). It resolves
+  the host, refuses private and internal addresses (RFC 1918, loopback, link-local,
+  CGNAT, IPv6 ULA, docker service names, `.local`), and connects to exactly the address
+  it checked. Redirects, WebSockets, service workers and subresources (`<img>`, `fetch`)
+  are covered — a public page answering `302 → http://phpmyadmin/` gets nowhere.
+- **Opening internal hosts** is an operator decision, made at the service level so an
+  agent able to edit its own preset can't change it: `BROWSER_PRIVATE_ALLOWLIST`
+  (hosts, IPs or CIDRs, comma-separated) or, to switch the guard off,
+  `BROWSER_ALLOW_PRIVATE_NETWORK=true`.
+- **Domain lists apply to every navigation**, not only `open`: clicked links, form
+  submits, popups and redirect targets. Subresources are not filtered, so CDNs and
+  embeds of an allowed site keep working.
+- Only `http://` and `https://` pages can be opened.
+- **Passwords are not echoed.** Snapshots show `••••••` for filled password fields, the
+  confirmation for typing into a password or one-time-code field doesn't repeat the
+  text, and the service logs only the length of typed text. The agent's own command
+  still contains what it typed — keep credentials out of prompts where you can.
+
+When something was refused, the result says so in one line:
+`⛔ Not loaded by policy: 10.0.0.5 (private network address)`.
 
 ## A typical login flow
 
@@ -132,4 +161,4 @@ which may carry access tokens, are never shown to the model or logged.
 - Typing uses real keystroke events, so React/Vue-controlled inputs and live-validating login forms register the input correctly.
 - New tabs/popups (e.g. OAuth "Sign in with…" flows) are followed automatically — the session switches to the newest tab.
 - For simple page reads without JavaScript requirements, a plain HTTP request via the Sandbox plugin's shell commands may be faster and lighter.
-- Domain allow/block lists are evaluated per request — the agent receives an error if it tries to open a blocked or non-whitelisted domain. Access control is the operator's responsibility: giving an agent a browser means letting it act on the web as a person would, so scope its domains and account access deliberately.
+- Domain allow/block lists are evaluated on every navigation — the agent receives an error or a `⛔` notice when a blocked or non-whitelisted domain is involved. Access control is the operator's responsibility: giving an agent a browser means letting it act on the web as a person would, so scope its domains and account access deliberately.

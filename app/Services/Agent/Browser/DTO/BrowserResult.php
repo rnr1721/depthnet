@@ -15,12 +15,41 @@ namespace App\Services\Agent\Browser\DTO;
  */
 final class BrowserResult
 {
+    /**
+     * @param array<int, array{host: string, reason: string}> $blocked
+     *        hosts the network guard or the domain policy refused during the action
+     * @param array{mime: string, base64?: string, bytes: int, tooLarge?: bool}|null $image
+     *        the body of a directly opened image, as the browser received it
+     */
     private function __construct(
         public readonly bool $ok,
         public readonly ?BrowserSnapshot $snapshot = null,
         public readonly ?string $confirmation = null,
         public readonly ?string $error = null,
+        public readonly array $blocked = [],
+        public readonly ?array $image = null,
     ) {
+    }
+
+    /**
+     * Same result with guard/policy blocks and an opened image attached.
+     */
+    public function withExtras(array $blocked, ?array $image): self
+    {
+        return new self($this->ok, $this->snapshot, $this->confirmation, $this->error, $blocked, $image);
+    }
+
+    /**
+     * Raw bytes of a directly opened image, or null.
+     */
+    public function imageBytes(): ?string
+    {
+        if (empty($this->image['base64'])) {
+            return null;
+        }
+        $bytes = base64_decode($this->image['base64'], true);
+
+        return $bytes === false || $bytes === '' ? null : $bytes;
     }
 
     /**

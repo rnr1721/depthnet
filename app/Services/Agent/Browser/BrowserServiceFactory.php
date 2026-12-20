@@ -32,6 +32,11 @@ class BrowserServiceFactory
 
         $timeout = (int) $context->get('request_timeout', 60);
 
-        return new BrowserService($this->http, $this->logger, $url, $timeout);
+        $policy = [
+            'allowedDomains' => DomainList::parse((string) $context->get('allowed_domains', '')),
+            'blockedDomains' => DomainList::parse((string) $context->get('blocked_domains', '')),
+        ];
+
+        return new BrowserService($this->http, $this->logger, $url, $timeout, $policy);
     }
 }

@@ -5,6 +5,7 @@ namespace App\Services\Agent\Plugins;
 use App\Contracts\Agent\Browser\BrowserServiceInterface;
 use App\Contracts\Agent\CommandPluginInterface;
 use App\Services\Agent\Browser\BrowserServiceFactory;
+use App\Services\Agent\Browser\DomainList;
 use App\Services\Agent\Browser\DTO\BrowserResult;
 use App\Services\Agent\Browser\DTO\BrowserSnapshot;
 use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
@@ -14,7 +15,6 @@ use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
 use App\Contracts\Agent\Capabilities\VisionServiceInterface;
 use App\Services\Agent\Capabilities\Vision\DTO\ImageData;
 use App\Services\Agent\Capabilities\Vision\NativeImageIntake;
-use Illuminate\Http\Client\Factory as HttpFactory;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -48,7 +48,6 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         protected LoggerInterface $logger,
         protected BrowserServiceFactory $serviceFactory,
         protected VisionServiceInterface $vision,
-        protected HttpFactory $http,
         protected NativeImageIntake $nativeImages,
     ) {
     }
@@ -223,14 +222,16 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'allowed_domains' => [
                 'type'        => 'textarea',
                 'label'       => 'Allowed Domains',
-                'description' => 'Comma-separated whitelist. Empty = all allowed.',
+                'description' => 'Comma-separated whitelist; a domain also covers its subdomains. '
+                    . 'Applies to every navigation (links, redirects, popups). Empty = all allowed. '
+                    . 'Internal/private networks are always closed — see BROWSER_PRIVATE_ALLOWLIST.',
                 'placeholder' => 'example.com, google.com',
                 'required'    => false,
             ],
             'blocked_domains' => [
                 'type'        => 'textarea',
                 'label'       => 'Blocked Domains',
-                'description' => 'Comma-separated blacklist.',
+                'description' => 'Comma-separated blacklist; a domain also covers its subdomains.',
                 'placeholder' => 'malicious-site.com',
                 'required'    => false,
             ],
@@ -307,6 +308,11 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Error: Invalid URL — ' . $url;
         }
 
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return 'Error: only http:// and https:// pages can be opened.';
+        }
+
         if (!$this->isDomainAllowed($context, $url)) {
             return 'Error: Domain not allowed by security policy.';
         }
@@ -314,11 +320,10 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $result = $this->service($context)->open($this->sessionId($context), $url);
         $rendered = $this->render($result);
 
-        // Chromium shows a direct image link in its built-in viewer: title
-        // "name (W×H)" and no text. The snapshot carries no pixels, so fetch
-        // the image here and pass it through vision.
-        if ($result->ok && $this->looksLikeImage($result)) {
-            $description = $this->describeImage($url, $context);
+        // A direct image link: the service hands back the bytes it received
+        // (same session, same network guard), and we pass them through vision.
+        if ($result->ok && $result->image !== null) {
+            $description = $this->describeImage($result, $url, $context);
             if ($description !== '') {
                 $rendered .= "\n\n" . $description;
             }
@@ -460,17 +465,37 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             return 'Browser error: ' . ($result->error ?? 'unknown error');
         }
 
+        $notice = $this->blockedNotice($result);
+
         if ($result->hasSnapshot()) {
             $snapshot = $this->formatSnapshot($result->snapshot);
             if (!$result->confirmation) {
-                return $snapshot;
+                return $notice . $snapshot;
             }
             // A blocked click is reported as a non-fatal notice, not a success.
             $prefix = str_starts_with($result->confirmation, 'Could not') ? '⚠️ ' : '✓ ';
-            return $prefix . $result->confirmation . "\n\n" . $snapshot;
+            return $prefix . $result->confirmation . "\n" . $notice . "\n" . $snapshot;
         }
 
-        return $result->confirmation ?? 'Done.';
+        return ($result->confirmation ?? 'Done.') . ($notice !== '' ? "\n" . rtrim($notice) : '');
+    }
+
+    /**
+     * One line naming what the network guard / domain policy refused.
+     */
+    private function blockedNotice(BrowserResult $result): string
+    {
+        if (empty($result->blocked)) {
+            return '';
+        }
+
+        $items = array_map(
+            fn (array $b) => $b['host'] . ' (' . $b['reason'] . ')',
+            array_slice($result->blocked, 0, 5)
+        );
+        $more = count($result->blocked) > 5 ? ', …' : '';
+
+        return '⛔ Not loaded by policy: ' . implode(', ', $items) . $more . "\n";
     }
 
     private function formatSnapshot(BrowserSnapshot $s): string
@@ -532,63 +557,41 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
     // ── Image vision ─────────────────────────────────────────────────────────
 
     /**
-     * True when the snapshot is Chromium's built-in image viewer.
+     * Describe (or natively attach) the image the browser just opened.
+     * The bytes come from the browser-service, so the image is fetched once,
+     * inside the session (cookies apply) and behind the network guard.
      */
-    private function looksLikeImage(BrowserResult $result): bool
-    {
-        if (!$result->hasSnapshot()) {
-            return false;
-        }
-
-        $s = $result->snapshot;
-
-        return trim($s->text) === ''
-            && empty($s->links)
-            && empty($s->inputs)
-            && preg_match('/\(\d+\s*[×x]\s*\d+\)\s*$/u', $s->title) === 1;
-    }
-
-    /**
-     * Download the image and describe it via the vision service.
-     * Returns an agent-facing line, or '' when this isn't an image after all.
-     */
-    private function describeImage(string $url, PluginExecutionContext $context): string
+    private function describeImage(BrowserResult $result, string $url, PluginExecutionContext $context): string
     {
         $preset = $context->preset;
+        $image  = $result->image ?? [];
+
+        if (!empty($image['tooLarge'])) {
+            return '👁 Vision: image is too large to analyse.';
+        }
+
+        $bytes = $result->imageBytes();
+        if ($bytes === null) {
+            return '👁 Vision: image is empty.';
+        }
 
         if (!$this->vision->isAvailable($preset)) {
             return '👁 Vision: not configured for this preset — image received but not analysed.';
         }
 
         try {
-            $response = $this->http->timeout(20)->get($url);
-
-            if (!$response->successful()) {
-                return "👁 Vision: could not fetch image (HTTP {$response->status()}).";
-            }
-
-            $mime = strtolower(trim(explode(';', (string) $response->header('Content-Type'))[0]));
-            if (!str_starts_with($mime, 'image/')) {
-                return '';
-            }
-
-            $bytes = $response->body();
-            if ($bytes === '' || strlen($bytes) > self::VISION_MAX_BYTES) {
-                return '👁 Vision: image is empty or too large to analyse.';
-            }
-
             // Normalization (resize/format/quality) happens inside VisionService.
-            $image  = ImageData::fromBinary($bytes, $mime, 'browser:image');
+            $data = ImageData::fromBinary($bytes, (string) $image['mime'], 'browser:image');
 
             // Native vision: keep the picture for the model to look at itself.
-            $ref = $this->nativeImages->capture($image, $this->imageNameFromUrl($url), $preset);
+            $ref = $this->nativeImages->capture($data, $this->imageNameFromUrl($url), $preset);
             if ($ref !== null) {
                 $this->setPluginExecutionMeta(NativeImageIntake::META_KEY, [$ref]);
 
                 return "👁 Image opened — attached to your next input as \"{$ref['name']}\".";
             }
 
-            $vision = $this->vision->describeResult($image, null, $preset);
+            $vision = $this->vision->describeResult($data, null, $preset);
 
             return $vision->success
                 ? '👁 Vision: ' . $vision->text
@@ -625,26 +628,22 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return 'preset_' . $context->preset->getId();
     }
 
-    private function getDomainList(PluginExecutionContext $context, string $key): array
-    {
-        $raw = $context->get($key, '');
-        if (empty($raw)) {
-            return [];
-        }
-        return array_filter(array_map('trim', explode(',', $raw)));
-    }
-
+    /**
+     * Fast-fail check before opening a URL. The service enforces the same
+     * policy on every navigation (clicks, redirects, popups) — this only
+     * saves a round trip and gives a clear message.
+     */
     private function isDomainAllowed(PluginExecutionContext $context, string $url): bool
     {
-        $domain = parse_url($url, PHP_URL_HOST);
+        $host = (string) parse_url($url, PHP_URL_HOST);
 
-        if (in_array($domain, $this->getDomainList($context, 'blocked_domains'), true)) {
+        if (DomainList::matches($host, DomainList::parse((string) $context->get('blocked_domains', '')))) {
             return false;
         }
 
-        $allowed = $this->getDomainList($context, 'allowed_domains');
+        $allowed = DomainList::parse((string) $context->get('allowed_domains', ''));
         if (!empty($allowed)) {
-            return in_array($domain, $allowed, true);
+            return DomainList::matches($host, $allowed);
         }
 
         return true;

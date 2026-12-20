@@ -26,6 +26,12 @@ interface BrowserServiceInterface
     public function snapshot(string $sessionId): BrowserResult;
 
     /**
+     * Search like a person: open the engine (or $home, a custom page with a
+     * search box), type the query, press Enter.
+     */
+    public function search(string $sessionId, string $query, string $engine = 'google', ?string $home = null): BrowserResult;
+
+    /**
      * Click an element by numbered handle, CSS selector, or visible text.
      * Returns a snapshot of the resulting page state.
      */

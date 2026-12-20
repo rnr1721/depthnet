@@ -40,6 +40,15 @@ class BrowserService implements BrowserServiceInterface
         return $this->dispatch($sessionId, 'open', ['url' => $url]);
     }
 
+    public function search(string $sessionId, string $query, string $engine = 'google', ?string $home = null): BrowserResult
+    {
+        return $this->dispatch($sessionId, 'search', array_filter([
+            'query'  => $query,
+            'engine' => $engine,
+            'home'   => $home,
+        ], fn ($v) => $v !== null && $v !== ''));
+    }
+
     public function snapshot(string $sessionId): BrowserResult
     {
         return $this->dispatch($sessionId, 'snapshot');
@@ -221,6 +230,8 @@ class BrowserService implements BrowserServiceInterface
                                             ? "Typed a secret value into {$data['into']}"
                                             : "Typed \"{$data['typed']}\" into {$data['into']}")
                                          . (!empty($data['submitted']) ? ' (submitted)' : ''),
+            isset($data['searchFailed']) => 'Could not search: ' . $data['searchFailed'],
+            isset($data['searched'])  => "Searched {$data['engine']} for \"{$data['searched']}\"",
             isset($data['tabs'])      => $this->tabsList((array) $data['tabs']),
             isset($data['looked'])    => "Looked at {$data['looked']}"
                                          . (trim((string) ($data['lookLabel'] ?? '')) !== '' ? ': ' . trim((string) $data['lookLabel']) : ''),

@@ -34,11 +34,13 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
     use PluginMethodTrait;
     use PluginConfigTrait;
 
+    /** Engines the service knows how to search on (it holds their pages and search boxes). */
     private const SEARCH_ENGINES = [
-        'google'     => ['label' => 'Google',     'url' => 'https://www.google.com/search?q='],
-        'bing'       => ['label' => 'Bing',       'url' => 'https://www.bing.com/search?q='],
-        'duckduckgo' => ['label' => 'DuckDuckGo', 'url' => 'https://duckduckgo.com/?q='],
-        'brave'      => ['label' => 'Brave',      'url' => 'https://search.brave.com/search?q='],
+        'google'     => ['label' => 'Google'],
+        'bing'       => ['label' => 'Bing'],
+        'duckduckgo' => ['label' => 'DuckDuckGo'],
+        'brave'      => ['label' => 'Brave'],
+        'custom'     => ['label' => 'Custom search page (below)'],
     ];
 
     private const VISION_MODES = [
@@ -75,8 +77,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function getInstructions(array $config = []): array
     {
-        $searchEnabled = (bool) ($config['enable_search'] ?? false);
-        $engine = self::SEARCH_ENGINES[$config['search_engine'] ?? 'google']['label'] ?? 'Google';
+        $engine = $this->engineLabel($config);
 
         $instructions = [
             'The browser returns a numbered snapshot. Each input, button, link and image has a number in [brackets].',
@@ -84,13 +85,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'You may also use a CSS selector or text= if you must, but numbers are preferred and survive page changes.',
             '',
             'Open page:          [browser open]https://example.com[/browser]',
+            'Search the web:     [browser search]best php frameworks 2026[/browser]   (' . $engine . ', typed in like a person; '
+                . 'open with words instead of an address does the same)',
         ];
-
-        if ($searchEnabled) {
-            $instructions[] = 'Search ' . $engine . ':   [browser search]best php frameworks 2026[/browser]';
-        } else {
-            $instructions[] = 'Search: don\'t open search-result URLs directly — search engines often block them. Open the search engine\'s site and type the query, as a person would.';
-        }
 
         return array_merge($instructions, [
             'Page snapshot:      [browser snapshot][/browser]',
@@ -115,25 +112,17 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
     public function getToolSchema(array $config = []): array
     {
-        $searchEnabled = (bool) ($config['enable_search'] ?? false);
-        $engine = self::SEARCH_ENGINES[$config['search_engine'] ?? 'google']['label'] ?? 'Google';
+        $engine = $this->engineLabel($config);
 
-        $methods = ['open', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'tabs', 'tab', 'close'];
+        $methods = ['open', 'search', 'snapshot', 'click', 'type', 'select', 'check', 'uncheck', 'press', 'scroll', 'read', 'find', 'back', 'tabs', 'tab', 'close'];
         if ($this->visionMode($config) !== 'off') {
             array_splice($methods, 2, 0, ['screenshot', 'look']);
         }
-        if ($searchEnabled) {
-            // place 'search' right after 'open'
-            array_splice($methods, 1, 0, 'search');
-        }
-
         $contentParts = [
             'Argument depends on method.',
-            'open: URL, e.g. "https://example.com" (a bare domain like "example.com" gets https://).',
+            'open: URL, e.g. "https://example.com" (a bare domain like "example.com" gets https://; words that are not an address are searched).',
+            'search: what to search for — opens ' . $engine . ', types it into the search box and returns the results page.',
         ];
-        if ($searchEnabled) {
-            $contentParts[] = 'search: query string via ' . $engine . '.';
-        }
         $contentParts = array_merge($contentParts, [
             'snapshot: leave empty — returns the numbered page structure.',
             'click: element NUMBER from the snapshot (preferred), e.g. "3". CSS selector or "text=..." also accepted.',
@@ -159,7 +148,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 . 'The page is returned as a numbered snapshot — act on elements by their number. '
                 . 'Opening a direct image URL shows you the image.'
                 . ($this->visionMode($config) === 'auto' ? ' Each page change comes with a screenshot.' : '')
-                . ($searchEnabled ? '' : ' Direct search is disabled; open the search engine as a normal page instead for searching.'),
+                . ' search types a query into ' . $engine . ' like a person, which avoids most captchas.',
             'parameters'  => [
                 'type'       => 'object',
                 'properties' => [
@@ -224,14 +213,6 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 'description' => 'Requires browser-service container (Docker profile: browser)',
                 'required'    => false,
             ],
-            'enable_search' => [
-                'type'        => 'checkbox',
-                'label'       => 'Enable direct search method',
-                'description' => 'Direct search-by-URL often trips captchas and confuses the agent. '
-                    . 'When off, the agent opens the search engine as a normal page instead, which works more reliably.',
-                'value'       => false,
-                'required'    => false,
-            ],
             'service_url' => [
                 'type'        => 'text',
                 'label'       => 'Browser Service URL',
@@ -294,11 +275,37 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
                 'required'    => false,
             ],
             'search_engine' => [
-                'type'    => 'select',
-                'label'   => 'Search Engine',
-                'options' => array_map(fn ($e) => $e['label'], self::SEARCH_ENGINES),
-                'value'   => 'google',
-                'required' => false,
+                'type'        => 'select',
+                'label'       => 'Search Engine',
+                'description' => 'Where search types its queries. The browser opens the engine, types into its '
+                    . 'search box and presses Enter, like a person — opening "?q=" result URLs directly trips captchas.',
+                'options'     => array_map(fn ($e) => $e['label'], self::SEARCH_ENGINES),
+                'value'       => 'google',
+                'required'    => false,
+            ],
+            'search_page' => [
+                'type'        => 'text',
+                'label'       => 'Custom search page',
+                'description' => 'For "Custom": any page with a search box — a site\'s own search, a SearXNG '
+                    . 'instance, an intranet search (internal hosts need BROWSER_PRIVATE_ALLOWLIST).',
+                'placeholder' => 'https://searx.example.org/',
+                'required'    => false,
+            ],
+            'locale' => [
+                'type'        => 'text',
+                'label'       => 'Browser language',
+                'description' => 'Language the browser reports to sites (Accept-Language, navigator.languages), '
+                    . 'e.g. uk-UA, ru-RU, en-US. Sites answer in it. Empty = the service default (BROWSER_LOCALE).',
+                'placeholder' => 'uk-UA',
+                'required'    => false,
+            ],
+            'timezone' => [
+                'type'        => 'text',
+                'label'       => 'Browser time zone',
+                'description' => 'IANA time zone the browser reports, e.g. Europe/Kyiv. A time zone that doesn\'t '
+                    . 'fit the IP is one more sign of a bot. Empty = the service default (BROWSER_TIMEZONE).',
+                'placeholder' => 'Europe/Kyiv',
+                'required'    => false,
             ],
         ];
     }
@@ -307,7 +314,6 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
     {
         return [
             'enabled'         => false,
-            'enable_search'   => false,
             'service_url'     => env('BROWSER_SERVICE_URL', 'http://browser-service:3001'),
             'request_timeout' => 60,
             'text_limit'      => 3000,
@@ -316,6 +322,9 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             'allowed_domains' => '',
             'blocked_domains' => '',
             'search_engine'   => 'google',
+            'search_page'     => '',
+            'locale'          => '',
+            'timezone'        => '',
         ];
     }
 
@@ -325,6 +334,24 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
 
         if (!empty($config['service_url']) && !filter_var($config['service_url'], FILTER_VALIDATE_URL)) {
             $errors['service_url'] = 'Invalid URL format.';
+        }
+
+        if (($config['search_engine'] ?? '') === 'custom') {
+            $page = trim((string) ($config['search_page'] ?? ''));
+            if ($page === '' || !filter_var($page, FILTER_VALIDATE_URL)
+                || !in_array(strtolower((string) parse_url($page, PHP_URL_SCHEME)), ['http', 'https'], true)) {
+                $errors['search_page'] = 'A custom search engine needs the http(s) address of a page with a search box.';
+            }
+        }
+
+        $locale = trim((string) ($config['locale'] ?? ''));
+        if ($locale !== '' && !preg_match('/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/', $locale)) {
+            $errors['locale'] = 'Use a language tag like uk-UA, ru-RU or en-US.';
+        }
+
+        $tz = trim((string) ($config['timezone'] ?? ''));
+        if ($tz !== '' && !in_array($tz, \DateTimeZone::listIdentifiers(), true)) {
+            $errors['timezone'] = 'Unknown time zone. Use an IANA name like Europe/Kyiv.';
         }
 
         return $errors;
@@ -353,7 +380,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         }
 
         $url = $this->normaliseUrl($content);
-        if (filter_var($url, FILTER_VALIDATE_URL)) {
+        if (filter_var($url, FILTER_VALIDATE_URL) || $this->looksLikeQuery($url)) {
             return $this->open($url, $context);
         }
 
@@ -367,6 +394,10 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         $url = $this->normaliseUrl($content);
 
         if (!filter_var($url, FILTER_VALIDATE_URL)) {
+            // Like an address bar: words that are not an address are a search.
+            if ($this->looksLikeQuery($url)) {
+                return $this->search($url, $context);
+            }
             return 'Error: Invalid URL — ' . $url;
         }
 
@@ -394,24 +425,33 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return $rendered;
     }
 
+    /**
+     * Search like a person: the service opens the engine, types the query
+     * into its search box and presses Enter.
+     */
     public function search(string $content, PluginExecutionContext $context): string
     {
-        if (!$context->get('enable_search', false)) {
-            return 'Error: direct search is disabled. Open the search engine as a normal page instead, e.g. '
-                . '[browser open]https://www.google.com[/browser], then type your query into the search box. '
-                . 'This avoids captchas.';
-        }
-
         $query = trim($content);
-        if (empty($query)) {
+        if ($query === '') {
             return 'Error: search query cannot be empty.';
         }
 
-        $base = self::SEARCH_ENGINES[$context->get('search_engine', 'google')]['url']
-            ?? self::SEARCH_ENGINES['google']['url'];
-        $url = $base . urlencode($query);
+        $engine = (string) $context->get('search_engine', 'google');
+        $home = null;
 
-        return $this->out($context, $this->service($context)->open($this->sessionId($context), $url));
+        if ($engine === 'custom') {
+            $home = trim((string) $context->get('search_page', ''));
+            if (!filter_var($home, FILTER_VALIDATE_URL)) {
+                return 'Error: the custom search page is not set for this preset.';
+            }
+            if (!$this->isDomainAllowed($context, $home)) {
+                return 'Error: the search page\'s domain is not allowed by security policy.';
+            }
+        } elseif (!array_key_exists($engine, self::SEARCH_ENGINES)) {
+            $engine = 'google';
+        }
+
+        return $this->out($context, $this->service($context)->search($this->sessionId($context), $query, $engine, $home));
     }
 
     public function snapshot(string $content, PluginExecutionContext $context): string
@@ -720,6 +760,30 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
         return trim($title . ($where !== '' ? ' — ' . $where : ''), ' —');
     }
 
+    private function engineLabel(array $config): string
+    {
+        $engine = (string) ($config['search_engine'] ?? 'google');
+        if ($engine === 'custom') {
+            $host = (string) parse_url((string) ($config['search_page'] ?? ''), PHP_URL_HOST);
+            return $host !== '' ? $host : 'the custom search page';
+        }
+
+        return self::SEARCH_ENGINES[$engine]['label'] ?? 'Google';
+    }
+
+    /**
+     * Not an address: has a space, or no dot and isn't localhost.
+     */
+    private function looksLikeQuery(string $text): bool
+    {
+        $text = trim($text);
+        if ($text === '' || preg_match('#^[a-z][a-z0-9+.-]*:#i', $text)) {
+            return false;
+        }
+
+        return preg_match('/\s/u', $text) === 1 || (!str_contains($text, '.') && strtolower($text) !== 'localhost');
+    }
+
     private function visionMode(array $config): string
     {
         $mode = (string) ($config['vision_mode'] ?? 'on_demand');
@@ -997,9 +1061,7 @@ class PlaywrightBrowserPlugin implements CommandPluginInterface
             '  browser open https://...',
         ];
 
-        if ($context->get('enable_search', false)) {
-            $lines[] = '  browser search query';
-        }
+        $lines[] = '  browser search query       (or open with words)';
 
         return implode("\n", array_merge($lines, [
             '  browser snapshot',

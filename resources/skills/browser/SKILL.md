@@ -9,8 +9,9 @@ The browser is a real browser session that persists between cycles: open pages, 
 
 ## Searching
 
+- Use `search` (or `open` with words instead of an address): the browser opens the search engine, types your query into its box and presses Enter, the way a person does.
 - Do not open search-result URLs directly (`google.com/search?q=…`, `bing.com/search?q=…`). Search engines treat that as a bot and answer with a captcha or a block. Switching engines one after another does not fix it.
-- Open the search engine's home page, type the query into its search box and submit — exactly like a person.
+- If the search result says a dialog is in the way, answer the consent dialog on the page, then search again.
 - If you know where the information lives, go there directly: an official site, documentation, Wikipedia. A direct link to a known page is fine; only search-result URLs are the problem.
 - A site's own search box is often better than a general search engine.
 

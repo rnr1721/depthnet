@@ -156,6 +156,8 @@ services:
       - BROWSER_PRIVATE_ALLOWLIST=${BROWSER_PRIVATE_ALLOWLIST:-}
       - BROWSER_PERSIST_SESSIONS=${BROWSER_PERSIST_SESSIONS:-true}
       - BROWSER_STORAGE_DIR=/data/sessions
+      - BROWSER_LOCALE=${BROWSER_LOCALE:-en-US}
+      - BROWSER_TIMEZONE=${BROWSER_TIMEZONE:-UTC}
     networks:
       - depthnet
     restart: unless-stopped

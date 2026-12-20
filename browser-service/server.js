@@ -19,6 +19,8 @@ const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const FULL_PAGE_MAX_HEIGHT = 6000; // px — a full-page screenshot is cut here
 const SHOT_QUALITY = 70;           // JPEG
 const STORAGE_DIR = process.env.BROWSER_STORAGE_DIR || '/data/sessions';
+const DEFAULT_LOCALE = process.env.BROWSER_LOCALE || 'en-US';
+const DEFAULT_TIMEZONE = process.env.BROWSER_TIMEZONE || process.env.TZ || 'UTC';
 const PERSIST = !/^(0|false|no)$/i.test(process.env.BROWSER_PERSIST_SESSIONS || 'true');
 
 // Service-level network policy — deliberately NOT per preset, so an agent
@@ -36,6 +38,83 @@ const netGuard = createNetGuard({
 
 let browserPromise = null;
 let fallbackProxy = null;
+
+/**
+ * How the browser presents itself. Playwright's Chromium says "HeadlessChrome"
+ * and, with a fixed userAgent string, its UA and client hints disagreed
+ * (UA "Chrome/120", Sec-CH-UA the real version) — the first thing bot
+ * checks compare. So the identity is derived from the actual version once
+ * per launch, and applied consistently: UA string, Sec-CH-UA headers and
+ * navigator.userAgentData.
+ *
+ * @type {{ userAgent: string, metadata: object } | null}
+ */
+let identity = null;
+
+async function readIdentity(browser) {
+    const full = browser.version();               // e.g. "147.0.7727.15"
+    const major = full.split('.')[0];
+    let grease = { brand: 'Not.A/Brand', version: '24' };
+    const probe = await browser.newPage();         // about:blank, no network
+    try {
+        const brands = await probe.evaluate(() => navigator.userAgentData?.brands || []);
+        const g = brands.find(b => !/chrom/i.test(b.brand));
+        if (g) grease = g;
+    } catch (_) {
+    } finally {
+        await probe.close().catch(() => { });
+    }
+    const brands = [grease, { brand: 'Chromium', version: major }, { brand: 'Google Chrome', version: major }];
+    const fullVersionList = [
+        { brand: grease.brand, version: grease.version + '.0.0.0' },
+        { brand: 'Chromium', version: full },
+        { brand: 'Google Chrome', version: full },
+    ];
+    return {
+        userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+        metadata: {
+            brands, fullVersionList, fullVersion: full,
+            platform: 'Linux', platformVersion: '', architecture: 'x86', bitness: '64', model: '', mobile: false,
+        },
+    };
+}
+
+/**
+ * Apply the identity to a page (headers and navigator) before it loads
+ * anything of its own.
+ */
+async function applyIdentity(page, locale) {
+    if (!identity) return;
+    try {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Network.setUserAgentOverride', {
+            userAgent: identity.userAgent,
+            acceptLanguage: acceptLanguage(locale),
+            platform: 'Linux x86_64',
+            userAgentMetadata: identity.metadata,
+        });
+    } catch (err) {
+        console.warn('[identity] could not apply to a page:', err.message);
+    }
+}
+
+function validTimezone(tz) {
+    try {
+        new Intl.DateTimeFormat('en', { timeZone: tz });
+        return tz;
+    } catch (_) {
+        console.warn(`[identity] unknown timezone "${tz}", using UTC`);
+        return 'UTC';
+    }
+}
+
+/**
+ * "uk-UA" → "uk-UA,uk,en". Chromium adds the q-weights itself.
+ */
+function acceptLanguage(locale) {
+    const l = String(locale || DEFAULT_LOCALE);
+    return [...new Set([l, l.split('-')[0], 'en'].filter(Boolean))].join(',');
+}
 
 /**
  * The shared browser, (re)launched on demand.
@@ -57,7 +136,12 @@ async function getBrowser() {
         const browser = await chromium.launch({
             headless: true,
             executablePath: EXECUTABLE_PATH,
-            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+            args: [
+                '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
+                // navigator.webdriver = false, like a browser a person uses
+                '--disable-blink-features=AutomationControlled',
+            ],
+            ignoreDefaultArgs: ['--enable-automation'],
             proxy: { server: fallbackProxy.url, bypass: '<-loopback>' },
             // We save every session on shutdown first, then close the browser
             // ourselves — Playwright must not kill it on the same signal.
@@ -72,7 +156,8 @@ async function getBrowser() {
                 if (s.browser === browser) s.dead = true;
             }
         });
-        console.log('[browser] launched');
+        identity = await readIdentity(browser);
+        console.log(`[browser] launched, presenting as ${identity.userAgent}`);
         return browser;
     })();
 
@@ -225,7 +310,7 @@ function isSessionAlive(session) {
  * @param {string} sessionId
  * @returns {Promise<Session>}
  */
-async function getSession(sessionId) {
+async function getSession(sessionId, wanted = {}) {
     // Live session in cache → reuse
     if (sessions.has(sessionId)) {
         const session = sessions.get(sessionId);
@@ -245,7 +330,7 @@ async function getSession(sessionId) {
         return session;
     }
 
-    const promise = createSession(sessionId);
+    const promise = createSession(sessionId, wanted);
     creating.set(sessionId, promise);
     try {
         return await promise;
@@ -261,7 +346,7 @@ async function getSession(sessionId) {
  * @param {string} sessionId
  * @returns {Promise<Session>}
  */
-async function createSession(sessionId) {
+async function createSession(sessionId, wanted = {}) {
     if (sessions.size >= MAX_SESSIONS) {
         await evictOldestSession();
     }
@@ -290,12 +375,16 @@ async function createSession(sessionId) {
 
     const browser = await getBrowser();
     const saved = await loadSession(sessionId);
+    session.locale = wanted.locale || DEFAULT_LOCALE;
+    session.timezone = wanted.timezone || DEFAULT_TIMEZONE;
 
     let context;
     try {
         context = await browser.newContext({
-            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            userAgent: identity?.userAgent,
             viewport: { width: 1280, height: 720 },
+            locale: session.locale,
+            timezoneId: validTimezone(session.timezone),
             proxy: { server: session.proxy.url, bypass: '<-loopback>' },
             storageState: saved.state,
         });
@@ -330,12 +419,14 @@ async function createSession(sessionId) {
             return;
         }
         console.log(`[session] new tab opened in ${sessionId}, switching active page`);
+        applyIdentity(newPage, session.locale);
         bindPage(session, newPage);
         session.page = newPage;
         session.tabOpened = true;
     });
 
     const page = await context.newPage();
+    await applyIdentity(page, session.locale);
     bindPage(session, page);
 
     // context.newPage() fires 'page' too — that one isn't news for the agent.
@@ -499,13 +590,27 @@ function limitsOf(session) {
  */
 async function snapshotWithMeta(page, opts = {}) {
     const session = pageSessions.get(page);
-    const title = await page.title();
-    const url = page.url();
-    const snapshot = await page.evaluate(pageSnapshot, {
+    const args = {
         ...limitsOf(session),
         textOffset: opts.textOffset ?? null,
         textOnly: !!opts.textOnly,
-    });
+    };
+
+    // A page that navigates while we read it (a late redirect, a submit that
+    // lands a moment after the action) destroys the evaluation: wait for the
+    // new page and read that one.
+    let snapshot;
+    for (let attempt = 0; ; attempt++) {
+        try {
+            snapshot = await page.evaluate(pageSnapshot, args);
+            break;
+        } catch (err) {
+            if (attempt >= 2 || !/Execution context was destroyed|navigat/i.test(String(err?.message))) throw err;
+            await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => { });
+        }
+    }
+    const title = await page.title().catch(() => '');
+    const url = page.url();
 
     if (session) session.textCursor = snapshot.textEnd;
 
@@ -558,6 +663,7 @@ async function captureShot(page, { full = false, marks = true } = {}) {
 async function fetchOriginalImage(session, src) {
     session.quietPages++;
     const tmp = await session.context.newPage();
+    await applyIdentity(tmp, session.locale);
     try {
         const resp = await tmp.goto(src, { waitUntil: 'commit', timeout: 15000 });
         if (!resp || !resp.ok()) return null;
@@ -571,6 +677,34 @@ async function fetchOriginalImage(session, src) {
     } finally {
         await tmp.close().catch(() => { });
     }
+}
+
+// ── Search like a person ──────────────────────────────────────────────────────
+
+/**
+ * Search engines answer a bare "?q=" URL from a fresh automated browser with
+ * a captcha. A person opens the engine, types, presses Enter — and keeps its
+ * cookies (consent, preferences), which the persistent session now does too.
+ */
+const ENGINES = {
+    google: { label: 'Google', home: 'https://www.google.com/', box: ['textarea[name=q]', 'input[name=q]'] },
+    bing: { label: 'Bing', home: 'https://www.bing.com/', box: ['#sb_form_q', 'textarea[name=q]', 'input[name=q]'] },
+    duckduckgo: { label: 'DuckDuckGo', home: 'https://duckduckgo.com/', box: ['#searchbox_input', 'input[name=q]'] },
+    brave: { label: 'Brave', home: 'https://search.brave.com/', box: ['#searchbox', 'input[name=q]', 'textarea[name=q]'] },
+};
+const GENERIC_SEARCH_BOX = [
+    'input[type=search]', '[role=searchbox]', 'textarea[name=q]', 'input[name=q]',
+    'input[name=query]', 'input[name=search]', 'input[name=s]', '[role=combobox]',
+];
+
+const pause = (min, max) => new Promise(r => setTimeout(r, min + Math.floor(Math.random() * (max - min))));
+
+async function findSearchBox(page, selectors) {
+    for (const sel of selectors) {
+        const loc = page.locator(sel).filter({ visible: true }).first();
+        if (await loc.count().catch(() => 0)) return loc;
+    }
+    return null;
 }
 
 // ── Selector resolution (numbered handle OR raw selector/text) ────────────────
@@ -651,6 +785,76 @@ const actions = {
         }
 
         return result;
+    },
+
+    /**
+     * Search: open the engine's page (unless already on it), type the query
+     * into its search box with human pauses, press Enter, show the results.
+     * `home` is a custom search page (any site with a search box).
+     */
+    async search(page, { query, engine = 'google', home, timeout = 30000 }) {
+        const q = String(query || '').trim();
+        if (!q) throw new Error('query is required');
+
+        const e = ENGINES[engine] || ENGINES.google;
+        const url = home || e.home;
+        const label = home ? hostOf(home) : e.label;
+
+        if (hostOf(page.url()) !== hostOf(url)) {
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+            await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => { });
+        }
+
+        const selectors = [...(home ? [] : e.box), ...GENERIC_SEARCH_BOX];
+        let box = await findSearchBox(page, selectors);
+        if (!box && page.url() !== url) {
+            // On the engine's site, but a page without the box (results of an
+            // old search, settings…): start from its home page.
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+            await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => { });
+            box = await findSearchBox(page, selectors);
+        }
+        if (!box) {
+            return {
+                searchFailed: `no search box on ${label}'s page — a consent dialog or a captcha may be in the way`,
+                ...(await snapshotWithMeta(page)),
+            };
+        }
+
+        try {
+            await box.click({ timeout: 5000 });
+        } catch (err) {
+            if (String(err?.message).includes('intercepts pointer events')) {
+                return {
+                    searchFailed: `the search box on ${label} is covered — a dialog (often cookie consent) is open; answer it, then search again`,
+                    ...(await snapshotWithMeta(page)),
+                };
+            }
+            throw err;
+        }
+        await box.fill('');
+        await pause(150, 400);
+        await box.pressSequentially(q, { delay: 35 + Math.floor(Math.random() * 45) });
+        await pause(250, 600);
+
+        const before = page.url();
+        const nav = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 5000 }).catch(() => null);
+        await page.keyboard.press('Enter');
+        await nav;
+        if (page.url() === before) {
+            // Enter didn't go anywhere (a plain <textarea> takes it as a newline):
+            // submit the box's form the way its button would.
+            // The submit navigates away while evaluate returns — that is expected.
+            await box.evaluate(el => {
+                if (el.tagName === 'TEXTAREA') el.value = el.value.replace(/\n+$/, '');
+                if (el.form) setTimeout(() => el.form.requestSubmit(), 0);
+            }).catch(() => { });
+            await page.waitForURL(u => u.toString() !== before, { timeout: 8000 }).catch(() => { });
+            await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => { });
+        }
+        await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => { });
+
+        return { searched: q, engine: label, ...(await snapshotWithMeta(page)) };
     },
 
     /**
@@ -960,6 +1164,7 @@ const actions = {
             const closedIndex = pages.indexOf(target) + 1;
             if (pages.length === 1) {
                 const fresh = await session.context.newPage();
+                await applyIdentity(fresh, session.locale);
                 session.tabOpened = false;
                 session.page = fresh;
             }
@@ -990,7 +1195,7 @@ const actions = {
 const PAGELESS_ACTIONS = new Set(['ping', 'close']);
 
 // Actions after which "auto" vision attaches a screenshot.
-const AUTO_SHOT_ACTIONS = new Set(['open', 'click', 'type', 'press', 'scroll', 'back', 'select', 'check', 'find', 'tab']);
+const AUTO_SHOT_ACTIONS = new Set(['open', 'search', 'click', 'type', 'press', 'scroll', 'back', 'select', 'check', 'find', 'tab']);
 
 /**
  * Playwright errors carry a multi-line "Call log" with ANSI colours — noise
@@ -1042,7 +1247,21 @@ async function runAction(sessionId, action, handler, args, policy, options) {
         return await handler(null, args, sessionId, null);
     }
 
-    const session = await getSession(sessionId);
+    const wanted = {
+        locale: typeof options?.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(options.locale) ? options.locale : '',
+        timezone: typeof options?.timezone === 'string' ? options.timezone : '',
+    };
+    let session = await getSession(sessionId, wanted);
+
+    // Locale/timezone are fixed when a context is made: rebuild it (logins kept)
+    // when the preset asks for different ones.
+    if ((wanted.locale && wanted.locale !== session.locale)
+        || (wanted.timezone && wanted.timezone !== session.timezone)) {
+        console.log(`[session] ${sessionId}: locale/timezone changed, reopening the context`);
+        await closeSession(sessionId, { save: true });
+        session = await getSession(sessionId, wanted);
+        session.restoreQuiet = true; // a settings change, not a restart: nothing to tell the agent
+    }
     session.policy = {
         allowedDomains: Array.isArray(policy?.allowedDomains) ? policy.allowedDomains : [],
         blockedDomains: Array.isArray(policy?.blockedDomains) ? policy.blockedDomains : [],
@@ -1057,9 +1276,12 @@ async function runAction(sessionId, action, handler, args, policy, options) {
     if (session.restoreUrl) {
         const url = session.restoreUrl;
         session.restoreUrl = '';
-        if (action !== 'open' && session.page.url() === 'about:blank') {
+        const quiet = session.restoreQuiet;
+        session.restoreQuiet = false;
+        // open and search go somewhere else anyway.
+        if (!['open', 'search'].includes(action) && session.page.url() === 'about:blank') {
             await session.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
-                .then(() => { restored = url; })
+                .then(() => { if (!quiet) restored = url; })
                 .catch(() => { });
             session.blocked = [];
         }

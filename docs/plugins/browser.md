@@ -29,14 +29,16 @@ Enable the **Browser** plugin in your preset settings and configure:
 | Setting | Description |
 |---|---|
 | **Browser Service URL** | URL of the Playwright service. Default: `http://browser-service:3001`. |
-| **Enable direct search method** | Off by default. When off, the `search` command is hidden and the agent opens search engines as normal pages instead. Direct search-by-URL often trips captchas and confuses the agent, so leaving this off is usually more reliable. |
 | **Request Timeout (seconds)** | How long to wait for a browser action to complete (10–120). Default: `60`. |
 | **Snapshot text size** | Characters of page text per snapshot or `read` (500–50000). Default: `3000`. |
 | **Links per snapshot** | How many links get a number (5–300). Default: `30`. |
 | **Allowed Domains** | Comma-separated whitelist. If set, only these domains (and their subdomains) can be visited. Leave empty to allow all. |
 | **Blocked Domains** | Comma-separated blacklist of domains (and their subdomains) the agent is not allowed to open. |
 | **Browser vision** | `Off`, `On demand` (default) or `Auto`. Needs the preset's [vision capability](../capabilities/vision.md). See [Seeing the page](#seeing-the-page). |
-| **Search Engine** | Which engine the `search` command uses (Google, Bing, DuckDuckGo, Brave). Only relevant when direct search is enabled. |
+| **Search Engine** | Where `search` types its queries: Google, Bing, DuckDuckGo, Brave, or **Custom**. |
+| **Custom search page** | For Custom: any page with a search box — a site's own search, a SearXNG instance, an intranet search (internal hosts need `BROWSER_PRIVATE_ALLOWLIST`). |
+| **Browser language** | Language reported to sites (`Accept-Language`, `navigator.languages`), e.g. `uk-UA`. Empty = `BROWSER_LOCALE` (default `en-US`). |
+| **Browser time zone** | IANA time zone the browser reports, e.g. `Europe/Kyiv`. Empty = `BROWSER_TIMEZONE` (default `UTC`). Changing language or time zone reopens the session; logins are kept. |
 
 ## How the agent sees a page: numbered snapshots
 
@@ -116,7 +118,7 @@ Elements are referenced by their **number** from the snapshot (preferred). A CSS
 | `[browser tabs][/browser]` | List the open tabs |
 | `[browser tab]2[/browser]` | Switch to tab 2. `tab close` closes the active tab, `tab close 2` closes tab 2 |
 | `[browser close][/browser]` | Close the browser session **and forget its logins** |
-| `[browser search]query[/browser]` | Search the web (only when direct search is enabled) |
+| `[browser search]query[/browser]` | Search like a person: opens the engine, types the query into its search box, presses Enter, returns the results page. `[browser open]` with words instead of an address does the same |
 
 The `type` command also accepts a legacy JSON form — `{"selector":"...","text":"...","submit":true}` — for backward compatibility, but the `number | text` pipe form is simpler and preferred.
 
@@ -159,6 +161,29 @@ input; with a described driver the result ends with `👁 Vision: …`. Native p
 age out of view like other tool images; browser screenshots carry a short
 description ("Browser screenshot of Title — site/path"), so an aged one is remembered
 as that and never sent off for a description.
+
+## Searching, and how the browser presents itself
+
+Search engines answer a bare `?q=` result URL from a fresh automated browser with a
+captcha. `search` therefore does what a person does: opens the engine's page (or stays
+on it), types the query into its search box with human pauses and presses Enter. If a
+consent dialog or a captcha stands in the way, the result says so and shows the page,
+so the agent can answer the dialog — or go elsewhere. Thanks to persistent sessions,
+an answered consent dialog stays answered.
+
+The browser also no longer gives itself away on the first request:
+
+- **One consistent identity.** The user agent, the `Sec-CH-UA` client-hint headers and
+  `navigator.userAgentData` all report the real Chromium version of the image, as
+  Chrome on Linux. (Before, the UA said Chrome 120 while the client hints told the
+  truth — the first mismatch bot checks look for — and Playwright's own UA says
+  "HeadlessChrome".)
+- `navigator.webdriver` is `false`, as in a browser a person uses.
+- **Language and time zone** per preset, or service-wide via `BROWSER_LOCALE` /
+  `BROWSER_TIMEZONE`. A time zone that fits the IP is one less oddity.
+
+This removes obvious tells; it is not a promise to get past bot protection. When a
+site asks for a captcha, the agent is told not to solve or bypass it (see the skill).
 
 ## Network safety
 
@@ -204,7 +229,7 @@ When something was refused, the result says so in one line:
 - **Research tasks**: open multiple pages across cycles, extract and compare information
 - **Form automation**: navigate to a page, fill in fields by number, submit, check the result
 - **Monitoring**: open a page periodically and check for changes
-- **Web search**: open a search engine as a page, type a query, follow result links to dig deeper
+- **Web search**: `search` a query, follow result links to dig deeper
 - **Authenticated sessions**: log in once, then interact with pages behind the login across subsequent cycles
 - **Content management**: combined with DepthNet's memory layers and RAG, an agent can hold context about a site across visits — navigate an admin panel, recall what it did last time, and work as a persistent operator rather than a stateless one
 

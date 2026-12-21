@@ -157,6 +157,53 @@ Unload what the next work will not need (`skill unload N`).
 Facts only — the decision stays with the agent. The journal entry keeps the pure
 recap without this line.
 
+### What the compressor reads
+
+The compressor gets the folded stretch as a transcript:
+
+- the agent's turns — tool calls rendered as `plugin method: content`, not as
+  provider JSON;
+- **the result of every call** right after it (`RESULT: …`), in both
+  persistence modes: `result` rows in tool_calls mode, `system` rows in tag
+  mode. The result of the last folded turn — the row just past the fold — is
+  included too;
+- user turns and the previous recap (`PREVIOUS RECAP: …`);
+- **not** the system's own "Continue" nudges.
+
+Each result keeps its beginning and its end (the end of tool output is often
+what matters); results share a budget of about 100k characters, so a stretch
+with many large outputs gets shorter excerpts of each rather than losing some.
+
+Before this, results were not passed at all. The compressor saw an agent calling
+`cat note.md` six times and never what the note said — and wrote, honestly
+from what it saw, that the note had not been read.
+
+### What the system records next to the recap
+
+Facts about actions don't go through a retelling. Next to the compressor's
+recap, the system appends (no LLM):
+
+**The action ledger** — always, when the stretch had any tool calls. Grouped,
+with repeats counted and failures marked:
+
+```
+[Recorded by the system, not remembered — my actions in this stretch: 31, 9 different; ×N = the same action repeated N times]
+- terminal: cat ~/notes/honest_audit_decision.md ×6
+- terminal: sed -n '1,40p' src/helpers/calculate-uptime.ts ×4
+- browser open: https://example.com (failed)
+```
+
+A recap can't claim a file was never read when the ledger beside it says ×6, and
+a repeat count is itself a signal of a loop the agent can notice.
+
+**The last steps, verbatim** — in extended (work) mode only: the last 2 calls
+with their results, marked *already executed*. This is where the agent's hands
+were when the fold came. They are quoted inside the recap, not left as live
+rows: live rows would end up after the recap by id, and in tool_calls mode a
+kept tail could split an assistant/tool pair.
+
+The journal entry keeps only the compressor's recap.
+
 ### The compressor preset
 
 Compaction summarisation is done by a **separate preset** you assign as the

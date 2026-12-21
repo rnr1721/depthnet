@@ -4,6 +4,8 @@ namespace App\Services\Agent\Compaction;
 
 use App\Contracts\Agent\Compaction\CompactionServiceInterface;
 use App\Contracts\Agent\CommandInstructionBuilderInterface;
+use App\Contracts\Agent\CommandParserInterface;
+use App\Contracts\Agent\ToolCallParserInterface;
 use App\Contracts\Agent\ContextModeResolverInterface;
 use App\Contracts\Agent\Journal\JournalServiceInterface;
 use App\Contracts\Agent\Memory\MemoryServiceInterface;
@@ -13,8 +15,6 @@ use App\Contracts\Agent\Plugins\PluginMetadataServiceInterface;
 use App\Contracts\Agent\ShortcodeManagerServiceInterface;
 use App\Models\AiPreset;
 use App\Models\Message;
-use App\Services\Agent\Capabilities\Vision\ImageTrace;
-use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\DTO\ModelRequestDTO;
 use Psr\Log\LoggerInterface;
 
@@ -52,6 +52,9 @@ class CompactionService implements CompactionServiceInterface
      */
     private const COOLDOWN_SECONDS = 3;
 
+    /** Work mode: how many last steps are quoted verbatim into the recap */
+    private const LAST_STEPS = 2;
+
     public function __construct(
         protected Message                            $messageModel,
         protected PresetServiceInterface             $presetService,
@@ -64,6 +67,8 @@ class CompactionService implements CompactionServiceInterface
         protected ContextModeResolverInterface       $contextModeResolver,
         protected \App\Contracts\Agent\PluginRegistryInterface $pluginRegistry,
         protected LoggerInterface                    $logger,
+        protected ?CommandParserInterface            $commandParser = null,
+        protected ?ToolCallParserInterface           $toolCallParser = null,
     ) {
     }
 
@@ -140,8 +145,38 @@ class CompactionService implements CompactionServiceInterface
         $fromId = (int) $foldable->first()->id;
         $toId   = (int) $foldable->last()->id;
 
+        // Result rows of the range. Tool output is what work is made of, but
+        // in tag mode it lives in role=system rows (not part of the foldable
+        // set — the context builders don't feed them to the model), so they
+        // are read separately and merged back in id order for the transcript.
+        $resultRows = $this->messageModel
+            ->forPreset($preset->getId())
+            ->where('role', 'system')
+            ->whereBetween('id', [$fromId, $toId])
+            ->orderBy('id', 'asc')
+            ->get();
+
+        // The fold ends at the last agent turn, so the result of that very
+        // turn (the next row) is outside the range — and it is exactly the
+        // one the agent needs most. Read it for the transcript only; marking
+        // below stays on [fromId, toId] as before.
+        $following = $this->messageModel
+            ->forPreset($preset->getId())
+            ->where('id', '>', $toId)
+            ->orderBy('id', 'asc')
+            ->first();
+        if ($following !== null && in_array($following->role, ['result', 'system'], true)) {
+            $resultRows->push($following);
+        }
+
+        $transcript = new FoldTranscript(
+            $foldable->concat($resultRows)->sortBy('id')->values(),
+            $this->commandParser ?? app(CommandParserInterface::class),
+            $this->toolCallParser ?? app(ToolCallParserInterface::class),
+        );
+
         // ── Generate the recap text via the compressor preset ─────────────────
-        $recapText = $this->generateRecap($compressor, $foldable, $focus, $threadHint);
+        $recapText = $this->generateRecap($compressor, $transcript, $focus, $threadHint);
 
         if ($recapText === null || $recapText === '') {
             $this->logger->warning('CompactionService: compressor returned empty — aborting, window untouched', [
@@ -163,7 +198,16 @@ class CompactionService implements CompactionServiceInterface
         // The desk survives the fold (loaded skills are re-injected every cycle), so
         // the recap says what is on it: facts, not a decision. Window recap only —
         // the journal keeps the pure summary.
-        $recap = $this->writeRecapMessage($preset, $this->withLoadedSkillsSnapshot($preset, $recapText), $fromId, $toId);
+        // Recorded parts go next to the retold part, never through it: the
+        // ledger of actions always, the verbatim last steps in work mode.
+        $extended = $this->contextModeResolver->isExtended($preset);
+        $body     = FoldTranscript::assemble(
+            $recapText,
+            $transcript->ledger(),
+            $extended ? $transcript->lastSteps(self::LAST_STEPS) : '',
+        );
+
+        $recap = $this->writeRecapMessage($preset, $this->withLoadedSkillsSnapshot($preset, $body), $fromId, $toId);
 
         // Mark the folded range compacted. The recap itself is NOT in this set
         // (it was created just now with a higher id, outside [fromId, toId]).
@@ -208,26 +252,16 @@ class CompactionService implements CompactionServiceInterface
      */
     private function generateRecap(
         $compressor,
-        \Illuminate\Support\Collection $foldable,
+        FoldTranscript $transcript,
         ?string $focus,
         ?string $threadHint = null
     ): ?string {
         try {
             $this->pluginRegistry->applyPreset($compressor);
 
-            $conversationText = $foldable
-                ->filter(fn ($m) => in_array($m->role, ['user', 'assistant', 'thinking', 'command'], true))
-                // Images become their trace (name + cached description, if any):
-                // the compressor is text-only, and the marker alone says nothing.
-                ->map(fn ($m) => strtoupper($m->role) . ': ' . mb_substr(
-                    ImageTrace::withTraces(
-                        (string) $m->content,
-                        VisionImageStore::refsFromMetadata($m->metadata)
-                    ),
-                    0,
-                    2000
-                ))
-                ->implode("\n");
+            // Calls rendered readably, each followed by its result; our own
+            // "Continue" nudges dropped; images as their traces.
+            $conversationText = $transcript->compressorText();
 
             if (trim($conversationText) === '') {
                 return null;

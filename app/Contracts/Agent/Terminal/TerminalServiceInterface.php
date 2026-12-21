@@ -26,8 +26,10 @@ interface TerminalServiceInterface
     public function ensureSession(string $sandboxId, string $user, int $timeout): ?string;
 
     /**
-     * Send a shell command to the tmux session and return the screen output
-     * after a short delay.
+     * Send a shell command to the tmux session and return its output: the
+     * rows from the command line down to the next prompt, taken from the
+     * scrollback with wrapped lines joined. Falls back to a screen snapshot
+     * when the position cannot be tracked (full-screen program, lost session).
      *
      * @param  string   $sandboxId
      * @param  string   $command     Shell command to execute
@@ -37,6 +39,8 @@ interface TerminalServiceInterface
      * @param  int      $captureLines Lines to capture from screen
      * @param  bool     $waitForPrompt Whether to wait for the shell prompt after sending the command
      * @param  string|null $promptPattern Regex pattern to detect shell prompt
+     * @param  int      $maxWaitMs   How long to wait for the command to finish
+     * @param  int      $outputLimit Max lines returned (middle cut beyond it)
      * @return string|null           Captured output, or null on failure
      */
     public function sendCommand(
@@ -47,7 +51,9 @@ interface TerminalServiceInterface
         int    $delayMs,
         int    $captureLines,
         bool   $waitForPrompt = true,
-        ?string $promptPattern = null
+        ?string $promptPattern = null,
+        int    $maxWaitMs = 15000,
+        int    $outputLimit = 300
     ): ?string;
 
     /**

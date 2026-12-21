@@ -18,7 +18,18 @@ use Psr\Log\LoggerInterface;
  *   - Mixed:        "text | Key1 Key2" — text part quoted, keys appended bare
  *
  * Scrollback buffer is set to 10 000 lines via .tmux.conf in the Dockerfile.
- * captureScreen() uses `-S -{lines}` to reach into that buffer when lines > 50.
+ *
+ * Command output (sendCommand) is not a screen snapshot: the service records
+ * the absolute row of the cursor before the command (history_size + cursor_y),
+ * waits until a prompt appears on a later row, and captures exactly that range
+ * from the scrollback with joined lines (-J). So the agent gets the whole
+ * output of its command — no tail of the screen, no echo of older commands,
+ * no lines broken at the pane width. Long output is cut in the middle with an
+ * explicit marker; a command still running after max wait is reported as such.
+ *
+ * Sessions are prepared once (tmux user option @dn_ready): a wide window and
+ * bash history expansion off, so "!" in commands is passed through literally.
+ * This also upgrades sessions that were started before this logic existed.
  */
 class TerminalService implements TerminalServiceInterface
 {
@@ -35,6 +46,18 @@ class TerminalService implements TerminalServiceInterface
     private const CTRL_META_PATTERN = '/^(C-[a-z\[\]\\\\^_]|M-[a-zA-Z]|\^[A-Z]|F([1-9]|1[0-9]|20))$/i';
 
     private const DEFAULT_PROMPT_PATTERN = '/(?:^|\n)[^\n]*[$#>]\s*$/';
+
+    /** Pane size for agent sessions — wide, so output is rarely wrapped */
+    private const PANE_WIDTH  = 200;
+    private const PANE_HEIGHT = 50;
+
+    /** Poll interval while waiting for a command to finish */
+    private const POLL_MS = 250;
+
+    /** Hard cap on characters returned for one command */
+    private const OUTPUT_CHAR_LIMIT = 30000;
+
+    private const SHELLS = ['bash', 'sh', 'dash', 'zsh'];
 
     public function __construct(
         protected SandboxManagerInterface $sandboxManager,
@@ -56,7 +79,8 @@ class TerminalService implements TerminalServiceInterface
 
         $this->exec(
             $sandboxId,
-            'tmux new-session -d -s ' . self::TMUX_SESSION . ' 2>/dev/null || true',
+            'tmux new-session -d -s ' . self::TMUX_SESSION
+                . ' -x ' . self::PANE_WIDTH . ' -y ' . self::PANE_HEIGHT . ' 2>/dev/null || true',
             $user,
             $timeout
         );
@@ -82,20 +106,85 @@ class TerminalService implements TerminalServiceInterface
         int    $delayMs,
         int    $captureLines,
         bool   $waitForPrompt = true,
-        ?string $promptPattern = null
+        ?string $promptPattern = null,
+        int    $maxWaitMs = 15000,
+        int    $outputLimit = 300
     ): ?string {
+        $before = $this->prepareAndLocate($sandboxId, $user, $timeout, $promptPattern);
+
         $sendError = $this->sendKeys($sandboxId, $command, $user, $timeout, true);
         if ($sendError) {
             return null;
         }
 
-        if ($waitForPrompt) {
-            $this->waitForPrompt($sandboxId, $user, $timeout, $delayMs, $promptPattern);
-        } else {
-            usleep($delayMs * 1000);
+        // Unknown position or a full-screen program in front: old behaviour,
+        // a snapshot of the screen.
+        if ($before === null || $before['alternate'] || !$waitForPrompt) {
+            if ($waitForPrompt && $before !== null && !$before['alternate']) {
+                $this->waitForPrompt($sandboxId, $user, $timeout, $delayMs, $promptPattern);
+            } else {
+                usleep($delayMs * 1000);
+            }
+            return $this->captureScreen($sandboxId, $user, $timeout, $captureLines);
         }
 
-        return $this->captureScreen($sandboxId, $user, $timeout, $captureLines);
+        $pattern  = $promptPattern ?? self::DEFAULT_PROMPT_PATTERN;
+        $startAbs = $before['history'] + $before['cursor'];
+        $maxWaitMs = max($maxWaitMs, $delayMs);
+        $elapsed  = 0;
+        $finished = false;
+        $now      = null;
+
+        while (true) {
+            usleep(self::POLL_MS * 1000);
+            $elapsed += self::POLL_MS;
+
+            $now = $this->locate($sandboxId, $user, $timeout);
+            if ($now === null) {
+                break;
+            }
+            if ($now['alternate']) {
+                // The command opened a full-screen program (less, vim, top…)
+                usleep(300 * 1000);
+                return $this->captureScreen($sandboxId, $user, $timeout, $captureLines)
+                    . "\n[full-screen program is open — read it with screen, leave with q / Escape :q! / C-c]";
+            }
+
+            $curAbs = $now['history'] + $now['cursor'];
+            if ($curAbs > $startAbs && preg_match($pattern, rtrim($now['line']))) {
+                // Give a trailing write a moment, then confirm the cursor stayed.
+                usleep(150 * 1000);
+                $again = $this->locate($sandboxId, $user, $timeout);
+                if ($again !== null && $again['history'] + $again['cursor'] === $curAbs) {
+                    $now      = $again;
+                    $finished = true;
+                    break;
+                }
+            }
+
+            if ($elapsed >= $maxWaitMs) {
+                break;
+            }
+        }
+
+        if ($now === null) {
+            return $this->captureScreen($sandboxId, $user, $timeout, $captureLines);
+        }
+
+        $output = $this->captureRange($sandboxId, $user, $timeout, $startAbs, $now);
+        if ($output === null) {
+            return $this->captureScreen($sandboxId, $user, $timeout, $captureLines);
+        }
+
+        $output = $this->limitOutput($output, max(20, $outputLimit));
+
+        if (!$finished) {
+            $seconds = round($elapsed / 1000, 1);
+            $output .= "\n[still running after {$seconds}s — the command has not finished yet. "
+                . 'Look again later with screen (output keeps coming), or send C-c to stop it]';
+        }
+
+        return $output;
     }
 
     /** @inheritDoc */
@@ -124,8 +213,10 @@ class TerminalService implements TerminalServiceInterface
         int    $timeout,
         int    $lines
     ): ?string {
-        $scrollback = $lines > 50 ? "-S -{$lines}" : '';
-        $cmd        = 'tmux capture-pane -t ' . self::TMUX_SESSION . " -p {$scrollback} 2>/dev/null";
+        // Always reach into scrollback: the visible pane may be shorter than
+        // the requested lines. -J joins lines wrapped at the pane width.
+        $lines = max(1, $lines);
+        $cmd   = 'tmux capture-pane -t ' . self::TMUX_SESSION . " -p -J -S -{$lines} 2>/dev/null";
 
         $output = $this->exec($sandboxId, $cmd, $user, $timeout);
 
@@ -414,4 +505,145 @@ class TerminalService implements TerminalServiceInterface
         return implode("\n", $lastLines);
     }
 
+    /**
+     * One-time session preparation plus the current cursor position.
+     *
+     * On the first call for a session (no @dn_ready user option): widen the
+     * window and, if a shell is in front, turn off bash history expansion so
+     * "!" inside commands reaches the program unchanged.
+     *
+     * @return array{history:int,cursor:int,alternate:bool,limit:int,command:string,line:string}|null
+     */
+    private function prepareAndLocate(
+        string  $sandboxId,
+        string  $user,
+        int     $timeout,
+        ?string $promptPattern
+    ): ?array {
+        $session = self::TMUX_SESSION;
+        $out = $this->exec(
+            $sandboxId,
+            "tmux show-options -v -t {$session} @dn_ready 2>/dev/null | grep -q 1 && echo READY || {"
+                . " tmux resize-window -t {$session} -x " . self::PANE_WIDTH . ' -y ' . self::PANE_HEIGHT . ' 2>/dev/null;'
+                . " tmux set-option -t {$session} @dn_ready 1 2>/dev/null; echo NEW; }",
+            $user,
+            $timeout
+        );
+
+        if ($out !== null && str_contains($out, 'NEW')) {
+            $pos = $this->locate($sandboxId, $user, $timeout);
+            if ($pos !== null && !$pos['alternate'] && in_array($pos['command'], self::SHELLS, true)) {
+                // Leading space keeps it out of history (HISTCONTROL=ignorespace).
+                $this->sendKeys($sandboxId, ' set +H 2>/dev/null', $user, $timeout, true);
+                $this->waitForPrompt($sandboxId, $user, $timeout, 300, $promptPattern);
+            }
+        }
+
+        $pos = $this->locate($sandboxId, $user, $timeout);
+
+        // At the history limit old lines are dropped as new ones arrive, so an
+        // absolute row is not stable — fall back to screen snapshots.
+        if ($pos !== null && $pos['limit'] > 0 && $pos['history'] >= $pos['limit'] - self::PANE_HEIGHT) {
+            $this->exec($sandboxId, "tmux clear-history -t {$session} 2>/dev/null", $user, $timeout);
+            $pos = $this->locate($sandboxId, $user, $timeout);
+        }
+
+        return $pos;
+    }
+
+    /**
+     * Read cursor position, alternate-screen flag and the cursor line in one exec.
+     *
+     * @return array{history:int,cursor:int,alternate:bool,limit:int,command:string,line:string}|null
+     */
+    private function locate(string $sandboxId, string $user, int $timeout): ?array
+    {
+        $session = self::TMUX_SESSION;
+        $out = $this->exec(
+            $sandboxId,
+            "tmux display-message -p -t {$session} '#{history_size} #{cursor_y} #{alternate_on} #{history_limit} #{pane_current_command}' 2>/dev/null"
+                . " && tmux capture-pane -p -t {$session} 2>/dev/null",
+            $user,
+            $timeout
+        );
+
+        if ($out === null || $out === '') {
+            return null;
+        }
+
+        $rows   = explode("\n", $out);
+        $header = array_shift($rows);
+        if (!preg_match('/^(\d+) (\d+) (\d) (\d+) ?(\S*)/', trim($header), $m)) {
+            return null;
+        }
+
+        $cursor = (int) $m[2];
+
+        return [
+            'history'   => (int) $m[1],
+            'cursor'    => $cursor,
+            'alternate' => $m[3] === '1',
+            'limit'     => (int) $m[4],
+            'command'   => $m[5],
+            'line'      => $rows[$cursor] ?? '',
+        ];
+    }
+
+    /**
+     * Capture the rows from an absolute start row down to the cursor row.
+     * Start is converted to a pane-relative row (negative = scrollback).
+     */
+    private function captureRange(string $sandboxId, string $user, int $timeout, int $startAbs, array $now): ?string
+    {
+        $start = $startAbs - $now['history'];
+        $end   = $now['cursor'];
+        if ($start > $end) {
+            return null; // screen was cleared or position lost
+        }
+
+        $out = $this->exec(
+            $sandboxId,
+            'tmux capture-pane -p -J -t ' . self::TMUX_SESSION . " -S {$start} -E {$end} 2>/dev/null",
+            $user,
+            $timeout
+        );
+
+        if ($out === null) {
+            return null;
+        }
+
+        $out = rtrim($out);
+
+        return $out === '' ? '(no output)' : $out;
+    }
+
+    /**
+     * Keep the head and the tail of long output, cut the middle with a marker.
+     */
+    private function limitOutput(string $output, int $maxLines): string
+    {
+        $lines = explode("\n", $output);
+        $total = count($lines);
+
+        if ($total > $maxLines) {
+            $head = (int) floor($maxLines * 0.4);
+            $tail = $maxLines - $head;
+            $cut  = $total - $head - $tail;
+            $lines = array_merge(
+                array_slice($lines, 0, $head),
+                ["… [{$cut} lines omitted of {$total} — narrow it: | grep, sed -n 'A,Bp', | tail, or > file and read in parts] …"],
+                array_slice($lines, -$tail)
+            );
+            $output = implode("\n", $lines);
+        }
+
+        if (mb_strlen($output) > self::OUTPUT_CHAR_LIMIT) {
+            $half   = intdiv(self::OUTPUT_CHAR_LIMIT, 2);
+            $output = mb_substr($output, 0, $half)
+                . "\n… [output too long, middle omitted] …\n"
+                . mb_substr($output, -$half);
+        }
+
+        return $output;
+    }
 }

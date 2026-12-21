@@ -9,10 +9,12 @@ The terminal is a real shell session (tmux) inside your sandbox. It persists bet
 
 ## How the output reaches you
 
-- After a command, the tool waits until the shell prompt returns (a few seconds at most), then returns the last lines of the screen. A slow command may still be running when the snapshot is taken — the screen will show no prompt at the end. Look again with `screen` instead of re-running it.
-- You see only the last lines. For long output, reduce it at the source: `| tail -50`, `| head`, `| grep pattern`, `wc -l`; or save it to a file and read the file in parts.
-- `screen` with a number reaches further back into the scrollback.
+- After a command, the tool waits until the shell prompt returns (up to the configured wait, 15 seconds by default) and returns the whole output of that command: the command line, everything it printed, and the new prompt. Earlier commands are not in it, and long lines are not broken. Read a file with one `cat` or one `sed -n 'A,Bp'` — you do not need to cut it into screen-sized pieces.
+- Very long output is cut in the middle with a marker that says how many lines were left out. Then narrow it: `| grep pattern`, `sed -n 'A,Bp'`, `| tail -50`, `wc -l`, or save to a file and read the part you need.
+- If the output ends with a "still running" note, the command has not finished. Don't run it again — look later with `screen`, or stop it with `C-c`.
+- `screen` shows a snapshot of the screen; a number reaches further back into the scrollback.
 - Only the last terminal output of a cycle is shown to you. Chain dependent steps with `&&` in one command, or run them across cycles.
+- What you have already read stays read: when a file's content was in an earlier output, use it instead of opening the file again. If you need it later, write the key points to a note.
 
 ## Long-running processes
 

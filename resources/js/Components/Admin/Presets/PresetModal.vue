@@ -222,6 +222,7 @@ const form = ref({
     voice_preset_id: props.preset?.voice_preset_id || null,
     cycle_prompt_preset_id: props.preset?.cycle_prompt_preset_id || null,
     compressor_preset_id: props.preset?.compressor_preset_id ?? null,
+    compressor_extended_preset_id: props.preset?.compressor_extended_preset_id ?? null,
     compaction_watchdog_limit: props.preset?.compaction_watchdog_limit ?? null,
     knowledge_formulator_preset_id: props.preset?.knowledge_formulator_preset_id ?? null,
     defrag_enabled: props.preset?.defrag_enabled ?? false,

@@ -43,6 +43,7 @@ class UpdatePresetRequest extends FormRequest
             'defrag_keep_per_day' => 'nullable|integer|min:1|max:20',
             'cycle_prompt_preset_id' => 'nullable|integer|exists:ai_presets,id',
             'compressor_preset_id'      => 'nullable|integer|exists:ai_presets,id',
+            'compressor_extended_preset_id' => 'nullable|integer|exists:ai_presets,id',
             'compaction_watchdog_limit' => 'nullable|integer|min:0|max:200',
             'knowledge_formulator_preset_id' => 'nullable|integer|exists:ai_presets,id',
             'cp_context_limit' => 'required|integer|min:4|max:20',

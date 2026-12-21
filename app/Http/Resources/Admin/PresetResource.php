@@ -41,6 +41,7 @@ class PresetResource extends JsonResource
             'defrag_keep_per_day' => $this->defrag_keep_per_day,
             'cycle_prompt_preset_id' => $this->cycle_prompt_preset_id,
             'compressor_preset_id'      => $this->compressor_preset_id,
+            'compressor_extended_preset_id' => $this->compressor_extended_preset_id,
             'compaction_watchdog_limit' => $this->compaction_watchdog_limit,
             'knowledge_formulator_preset_id' => $this->knowledge_formulator_preset_id,
             'cp_context_limit' => $this->cp_context_limit,

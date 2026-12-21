@@ -52,6 +52,14 @@ class CompactionService implements CompactionServiceInterface
      */
     private const COOLDOWN_SECONDS = 3;
 
+    /**
+     * "Fold is near" notice state (set by Agent::maybeCompact, shown once by
+     * CycleContextBuilder, reset here after every fold).
+     */
+    public const NOTICE_NAMESPACE = 'compaction';
+    public const NOTICE_GIVEN     = 'notice_given';
+    public const NOTICE_PENDING   = 'notice_pending';
+
     /** Work mode: how many last steps are quoted verbatim into the recap */
     private const LAST_STEPS = 2;
 
@@ -101,6 +109,22 @@ class CompactionService implements CompactionServiceInterface
                 'compressor_id' => $compressorId,
             ]);
             return null;
+        }
+
+        // Work mode may have its own compressor (work-state profile). Missing
+        // or inactive → the main one, never a skipped fold.
+        $extended = $this->contextModeResolver->isExtended($preset);
+        $workId   = $preset->getCompressorExtendedPresetId();
+        if ($extended && $workId !== null && $workId !== $compressorId) {
+            $work = $this->presetService->findById($workId);
+            if ($work && $work->isActive()) {
+                $compressor = $work;
+            } else {
+                $this->logger->warning('CompactionService: work-mode compressor missing or inactive — using the main one', [
+                    'preset_id'     => $preset->getId(),
+                    'compressor_id' => $workId,
+                ]);
+            }
         }
 
         $lastAgentTurnId = (int) ($this->messageModel
@@ -200,7 +224,6 @@ class CompactionService implements CompactionServiceInterface
         // the journal keeps the pure summary.
         // Recorded parts go next to the retold part, never through it: the
         // ledger of actions always, the verbatim last steps in work mode.
-        $extended = $this->contextModeResolver->isExtended($preset);
         $body     = FoldTranscript::assemble(
             $recapText,
             $transcript->ledger(),
@@ -215,6 +238,9 @@ class CompactionService implements CompactionServiceInterface
             ->forPreset($preset->getId())
             ->whereBetween('id', [$fromId, $toId])
             ->update(['compacted' => true]);
+
+        // A new window: the "fold is near" notice may be given again later.
+        $this->clearFoldNotice($preset);
 
         $this->logger->info('CompactionService: compacted window', [
             'preset_id'  => $preset->getId(),
@@ -463,6 +489,20 @@ class CompactionService implements CompactionServiceInterface
                 'error'     => $e->getMessage(),
             ]);
             return $recapText;
+        }
+    }
+
+    private function clearFoldNotice(AiPreset $preset): void
+    {
+        foreach ([self::NOTICE_GIVEN, self::NOTICE_PENDING] as $key) {
+            try {
+                $this->pluginMetadataService->remove($preset, self::NOTICE_NAMESPACE, $key);
+            } catch (\Throwable $e) {
+                $this->logger->warning('CompactionService: could not reset the fold notice', [
+                    'key'   => $key,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
     }
 

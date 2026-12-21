@@ -76,16 +76,27 @@ class CompactionTranscriptTest extends TestCase
         ]);
     }
 
-    private function service(bool $extended): CompactionService
+    private const WORK_COMPRESSOR = 10;
+
+    private ?int $usedCompressor = null;
+
+    /** @var array<string,mixed> plugin metadata, "ns.key" => value */
+    public array $meta = [];
+
+    private function service(bool $extended, bool $workActive = true): CompactionService
     {
         $compressor = new AiPreset();
         $compressor->forceFill(['id' => self::COMPRESSOR, 'is_active' => true]);
+        $work = new AiPreset();
+        $work->forceFill(['id' => self::WORK_COMPRESSOR, 'is_active' => $workActive]);
 
         $presets = Mockery::mock(PresetServiceInterface::class);
         $presets->shouldReceive('findById')->with(self::COMPRESSOR)->andReturn($compressor);
+        $presets->shouldReceive('findById')->with(self::WORK_COMPRESSOR)->andReturn($work);
 
         $engine = Mockery::mock(AIModelEngineInterface::class);
         $engine->shouldReceive('generate')->andReturnUsing(function ($request) {
+            $this->usedCompressor  = $request->preset->getId();
             $this->compressorInput = $request->context[0]['content'];
             $response = Mockery::mock(\App\Contracts\Agent\AiModelResponseInterface::class);
             $response->shouldReceive('isError')->andReturn(false);
@@ -109,7 +120,7 @@ class CompactionTranscriptTest extends TestCase
             Mockery::mock(MemoryServiceInterface::class),
             Mockery::mock(CommandInstructionBuilderInterface::class),
             Mockery::mock(ShortcodeManagerServiceInterface::class),
-            Mockery::mock(PluginMetadataServiceInterface::class),
+            $this->metadataFake(),
             $mode,
             Mockery::mock(PluginRegistryInterface::class)->shouldIgnoreMissing(),
             new NullLogger(),
@@ -118,11 +129,53 @@ class CompactionTranscriptTest extends TestCase
         );
     }
 
-    private function preset(): AiPreset
+    private function preset(?int $work = null): AiPreset
     {
         $p = new AiPreset();
-        $p->forceFill(['id' => self::PRESET, 'compressor_preset_id' => self::COMPRESSOR]);
+        $p->forceFill(['id' => self::PRESET, 'compressor_preset_id' => self::COMPRESSOR, 'compressor_extended_preset_id' => $work]);
         return $p;
+    }
+
+    public function metadataFake(): PluginMetadataServiceInterface
+    {
+        $m = Mockery::mock(PluginMetadataServiceInterface::class);
+        $m->shouldReceive('get')->andReturnUsing(fn ($p, $ns, $k, $d = null) => $this->meta["{$ns}.{$k}"] ?? $d);
+        $m->shouldReceive('set')->andReturnUsing(function ($p, $ns, $k, $v) { $this->meta["{$ns}.{$k}"] = $v; return true; });
+        $m->shouldReceive('remove')->andReturnUsing(function ($p, $ns, $k) { unset($this->meta["{$ns}.{$k}"]); return true; });
+        return $m;
+    }
+
+    public function test_work_mode_uses_its_own_compressor_normal_mode_the_main_one(): void
+    {
+        $this->add('user', 'Привет');
+        $this->add('assistant', 'Привет!');
+        $this->service(true)->compact($this->preset(self::WORK_COMPRESSOR));
+        $this->assertSame(self::WORK_COMPRESSOR, $this->usedCompressor);
+
+        $this->add('user', 'Ещё');
+        $this->add('assistant', 'Да.');
+        $this->service(false)->compact($this->preset(self::WORK_COMPRESSOR));
+        $this->assertSame(self::COMPRESSOR, $this->usedCompressor);
+    }
+
+    public function test_inactive_work_compressor_falls_back_to_the_main_one(): void
+    {
+        $this->add('user', 'Привет');
+        $this->add('assistant', 'Привет!');
+
+        $this->assertNotNull($this->service(true, false)->compact($this->preset(self::WORK_COMPRESSOR)));
+        $this->assertSame(self::COMPRESSOR, $this->usedCompressor);
+    }
+
+    public function test_fold_resets_the_notice(): void
+    {
+        $this->meta = ['compaction.notice_given' => true, 'compaction.notice_pending' => 'x'];
+        $this->add('user', 'Привет');
+        $this->add('assistant', 'Привет!');
+
+        $this->service(true)->compact($this->preset());
+
+        $this->assertSame([], $this->meta);
     }
 
     private function toolCall(string $command, string $id): void

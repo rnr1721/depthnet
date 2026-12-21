@@ -34,6 +34,7 @@ class AiPreset extends Model
         'defrag_keep_per_day',
         'cycle_prompt_preset_id',
         'compressor_preset_id',
+        'compressor_extended_preset_id',
         'compaction_watchdog_limit',
         'knowledge_formulator_preset_id',
         'cp_context_limit',
@@ -71,6 +72,7 @@ class AiPreset extends Model
         'defrag_keep_per_day'        => 'integer',
         'cycle_prompt_preset_id'     => 'integer',
         'compressor_preset_id'       => 'integer',
+        'compressor_extended_preset_id' => 'integer',
         'compaction_watchdog_limit'  => 'integer',
         'knowledge_formulator_preset_id' => 'integer',
         'cp_context_limit'           => 'integer',
@@ -693,6 +695,17 @@ class AiPreset extends Model
     public function getCompressorPresetId(): ?int
     {
         return $this->compressor_preset_id;
+    }
+
+    /**
+     * Optional compressor for folds in extended (work) mode — a work-state
+     * profile instead of conversational memory. Null = the main compressor
+     * serves both modes. Only meaningful when compaction is on at all
+     * (getCompressorPresetId() not null).
+     */
+    public function getCompressorExtendedPresetId(): ?int
+    {
+        return $this->compressor_extended_preset_id;
     }
 
     /**

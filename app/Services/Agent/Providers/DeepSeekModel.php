@@ -18,7 +18,7 @@ use Psr\Log\LoggerInterface;
  * DeepSeek AI engine implementation
  *
  * Supports DeepSeek-V3.2 via DeepSeek API (OpenAI-compatible).
- * DeepSeek V4 (deepseek-v4-pro / deepseek-v4-flash): hybrid models; thinking
+ * DeepSeek V4 (deepseek-v4-pro / deepseek-flash): hybrid models; thinking
  * mode and reasoning effort are set per preset (thinking / reasoning_effort).
  * The legacy V3 names (deepseek-chat / deepseek-reasoner) still pass through
  * if the API accepts them.
@@ -127,7 +127,7 @@ class DeepSeekModel implements AIModelEngineInterface
             'model' => [
                 'type'             => 'dynamic_models',
                 'label'            => 'Model',
-                'description'      => 'deepseek-v4-pro — strongest, deepseek-v4-flash — fast and cheap. Both support thinking mode and a 1M-token context.',
+                'description'      => 'deepseek-v4-pro — strongest, deepseek-flash — fast and cheap. Both support thinking mode and a 1M-token context.',
                 'loading_text'     => 'Loading available DeepSeek models...',
                 'error_text'       => 'Failed to load models. Using fallback list.',
                 'fallback_options' => $this->getFallbackModelOptions(),
@@ -289,7 +289,7 @@ class DeepSeekModel implements AIModelEngineInterface
                 'name'        => 'DeepSeek V4 Flash - Fast',
                 'description' => 'Cheap and fast; good for summaries, compression, helpers',
                 'config'      => [
-                    'model'       => 'deepseek-v4-flash',
+                    'model'       => 'deepseek-flash',
                     'thinking'    => 'disabled',
                     'temperature' => 0.7,
                     'top_p'       => 1.0,
@@ -985,7 +985,7 @@ class DeepSeekModel implements AIModelEngineInterface
     {
         return [
             'deepseek-v4-pro'   => '⭐ DeepSeek V4 Pro',
-            'deepseek-v4-flash' => '⭐ DeepSeek V4 Flash',
+            'deepseek-flash' => '⭐ DeepSeek V4 Flash',
         ];
     }
 
@@ -996,7 +996,7 @@ class DeepSeekModel implements AIModelEngineInterface
     {
         return match ($modelId) {
             'deepseek-v4-pro'   => 'DeepSeek V4 Pro',
-            'deepseek-v4-flash', 'deepseek-flash' => 'DeepSeek V4 Flash',
+            'deepseek-flash', 'deepseek-flash' => 'DeepSeek V4 Flash',
             'deepseek-chat'     => 'DeepSeek V3 Chat (legacy)',
             'deepseek-reasoner' => 'DeepSeek V3 Reasoner (legacy)',
             default             => ucwords(str_replace(['-', '_'], ' ', $modelId)),
@@ -1008,6 +1008,6 @@ class DeepSeekModel implements AIModelEngineInterface
      */
     protected function isRecommendedModel(string $modelId): bool
     {
-        return in_array($modelId, ['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-flash'], true);
+        return in_array($modelId, ['deepseek-v4-pro', 'deepseek-flash', 'deepseek-flash'], true);
     }
 }

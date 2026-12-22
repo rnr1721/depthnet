@@ -942,7 +942,7 @@ return [
                     'description' => 'Strongest V4 model. 1M context, thinking mode, reasoning effort high/max.',
                     'recommended' => true,
                 ],
-                'deepseek-v4-flash' => [
+                'deepseek-flash' => [
                     'display_name' => 'DeepSeek V4 Flash',
                     'owned_by' => 'deepseek',
                     'description' => 'Fast and cheap V4 model. 1M context, thinking mode.',

@@ -79,6 +79,28 @@
                 </p>
             </div>
 
+            <!-- Work-mode compressor -->
+            <div>
+                <label :class="['block text-sm font-medium mb-2', isDark ? 'text-white' : 'text-gray-900']">
+                    {{ t('compaction_compressor_extended') }}
+                </label>
+                <select :value="modelValue.compressor_extended_preset_id ?? ''"
+                    @change="updateField('compressor_extended_preset_id', $event.target.value ? parseInt($event.target.value) : null)"
+                    :disabled="!modelValue.compressor_preset_id"
+                    :class="[selectClass, 'disabled:opacity-50 disabled:cursor-not-allowed']">
+                    <option value="">{{ t('compaction_compressor_extended_same') }}</option>
+                    <option v-for="p in availableCompressorPresets" :key="p.id" :value="p.id">
+                        {{ p.name }} ({{ p.engine_name }})
+                    </option>
+                </select>
+                <p :class="['text-xs mt-1', isDark ? 'text-gray-400' : 'text-gray-500']">
+                    {{ t('compaction_compressor_extended_hint') }}
+                    <span v-if="!modelValue.compressor_preset_id" class="text-amber-500">
+                        {{ t('compaction_requires_compressor') }}
+                    </span>
+                </p>
+            </div>
+
             <!-- Watchdog slack -->
             <div>
                 <label :class="['block text-sm font-medium mb-2', isDark ? 'text-white' : 'text-gray-900']">

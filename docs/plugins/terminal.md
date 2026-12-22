@@ -17,7 +17,9 @@ Enable the **Terminal** plugin in your preset settings and configure:
 |---|---|
 | **Default screen capture lines** | How many lines to show when capturing the terminal screen (10–500). Default: `50`. |
 | **Command timeout (seconds)** | Max time for a single docker exec call (1–60). Default: `5`. |
-| **Capture delay (milliseconds)** | How long to wait after sending a command before capturing output. Increase for slow commands (200–5000). Default: `800`. |
+| **Capture delay (milliseconds)** | Minimum wait before output is taken; also the wait for `send` and for full-screen programs (200–5000). Default: `800`. |
+| **Wait for command to finish (seconds)** | How long `execute` waits for the prompt to come back. A command still running after that is returned with a "still running" note (1–120). Default: `15`. |
+| **Command output limit (lines)** | Longer output keeps its beginning and end; the middle is replaced by a marker with the number of lines cut (20–2000). Default: `300`. |
 | **Sandbox user** | User to run tmux commands as inside the container. Default: `sandbox-user`. |
 
 ## Placeholder
@@ -86,6 +88,18 @@ When the monitor is off, this resolves to an empty string — the terminal keeps
 | Navigation | `Home` `End` `NPage` (PgDn) `PPage` (PgUp) |
 | Common | `Enter` `Space` `Tab` `BSpace` `Escape` `Esc` |
 | Function | `F1` … `F20` |
+
+## What a command returns
+
+`[terminal]…[/terminal]` returns the output **of that command**, not a snapshot of the screen: the command line itself, everything it printed, and the next prompt. The rows are taken from the scrollback, so output longer than the window is complete, and lines wrapped at the window width are joined back. Earlier commands do not appear in it.
+
+- Output over the line limit is cut in the middle with a marker such as `… [700 lines omitted of 1000 — narrow it …] …`.
+- A command that hasn't finished within the wait time is returned as far as it got, with a `[still running …]` note. It keeps running; look again with `screen`.
+- If the command opens a full-screen program (`less`, `vim`, `top`, `mc`), the current screen is returned with a note on how to leave it.
+
+The session is prepared once: a 200×50 window, and bash history expansion turned off (`set +H`), so `!` in a command (`grep "!test"`) reaches the program unchanged. Sessions started by older versions are prepared on their next command; no reset needed.
+
+`screen` still returns a snapshot of the screen (with scrollback for larger numbers) — use it for running programs and the monitor.
 
 ## How agents use it
 

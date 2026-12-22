@@ -94,7 +94,7 @@ class TerminalPlugin implements CommandPluginInterface
     {
         return [
             '── Basic usage ──────────────────────────────────────────────',
-            'Run a shell command:        [terminal]ls -la /var/www[/terminal]',
+            'Run a shell command:        [terminal]ls -la /var/www[/terminal]   (returns that command\'s whole output)',
             'Capture current screen:     [terminal screen][/terminal]',
             'Capture last 100 lines:     [terminal screen]100[/terminal]',
             'Turn monitor ON:            [terminal on][/terminal]   (terminal_screen injected every cycle)',
@@ -141,6 +141,8 @@ class TerminalPlugin implements CommandPluginInterface
             'name'        => self::PLUGIN_NAME,
             'description' => 'Persistent interactive terminal (tmux) inside the sandbox. '
                 . 'Maintains shell state between cycles — working directory, running processes, history. '
+                . 'Method "execute" returns the whole output of the command (long output is cut in the middle with a marker; '
+                . 'an unfinished command is marked "still running"). '
                 . 'Method "on" injects the screen into the system prompt every cycle, "off" stops it. '
                 . 'When monitor is ON, terminal_screen in the system prompt always shows the current screen.',
             'parameters'  => [
@@ -229,6 +231,25 @@ class TerminalPlugin implements CommandPluginInterface
                 'value'       => 800,
                 'required'    => false,
             ],
+            'max_wait_seconds' => [
+                'type'        => 'number',
+                'label'       => 'Wait for command to finish (seconds)',
+                'description' => 'How long a command may run before its output is returned as "still running". '
+                    . 'The agent cycle waits this long at most.',
+                'min'         => 1,
+                'max'         => 120,
+                'value'       => 15,
+                'required'    => false,
+            ],
+            'output_limit_lines' => [
+                'type'        => 'number',
+                'label'       => 'Command output limit (lines)',
+                'description' => 'Longer output keeps its beginning and end; the middle is cut with a marker.',
+                'min'         => 20,
+                'max'         => 2000,
+                'value'       => 300,
+                'required'    => false,
+            ],
             'sandbox_user' => [
                 'type'        => 'text',
                 'label'       => 'Sandbox user',
@@ -274,6 +295,20 @@ class TerminalPlugin implements CommandPluginInterface
             }
         }
 
+        if (isset($config['max_wait_seconds'])) {
+            $v = (int) $config['max_wait_seconds'];
+            if ($v < 1 || $v > 120) {
+                $errors['max_wait_seconds'] = 'Must be between 1 and 120 seconds.';
+            }
+        }
+
+        if (isset($config['output_limit_lines'])) {
+            $v = (int) $config['output_limit_lines'];
+            if ($v < 20 || $v > 2000) {
+                $errors['output_limit_lines'] = 'Must be between 20 and 2000.';
+            }
+        }
+
         return $errors;
     }
 
@@ -284,6 +319,8 @@ class TerminalPlugin implements CommandPluginInterface
             'capture_lines'    => 50,
             'command_timeout'  => 5,
             'capture_delay_ms' => 800,
+            'max_wait_seconds' => 15,
+            'output_limit_lines' => 300,
             'sandbox_user'     => 'sandbox-user',
             'prompt_pattern'   => '/[$#>]\s*$/',
         ];
@@ -364,6 +401,8 @@ class TerminalPlugin implements CommandPluginInterface
             (int) $context->get('capture_lines', 50),
             true,
             $context->get('prompt_pattern', null) ?: null,
+            1000 * (int) $context->get('max_wait_seconds', 15),
+            (int) $context->get('output_limit_lines', 300),
         );
 
         return $output ?? 'Command sent but could not capture output. Try '

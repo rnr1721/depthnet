@@ -2,6 +2,8 @@
 
 namespace App\Services\Agent\ContextBuilder;
 
+use App\Contracts\Agent\Plugins\PluginMetadataServiceInterface;
+
 use App\Contracts\Agent\ContextBuilder\ContextBuilderInterface;
 use App\Contracts\Agent\ContextModeResolverInterface;
 use App\Contracts\Agent\Enricher\EnricherFactoryInterface;
@@ -65,6 +67,7 @@ class CycleContextBuilder implements ContextBuilderInterface
         protected RagPipelineServiceInterface      $ragPipeline,
         protected ContextInjectionService          $contextInjection,
         protected ContextWindowSelector            $windowSelector,
+        protected ?PluginMetadataServiceInterface  $pluginMetadata = null,
     ) {
     }
 
@@ -250,7 +253,40 @@ class CycleContextBuilder implements ContextBuilderInterface
             $this->inputPoolService->add($preset->getId(), $preset->getName(), $this->getCycleContinueInstruction(), synthetic: true);
         }
 
-        return $dynamic ?? $this->getCycleContinueInstruction();
+        $text   = $dynamic ?? $this->getCycleContinueInstruction();
+        $notice = $this->takeFoldNotice($preset);
+
+        if ($notice !== null) {
+            // Pool mode reads the pool; plain mode reads the returned text.
+            $this->inputPoolService->add($preset->getId(), 'DepthNet', $notice, synthetic: true);
+            $text .= "\n\n" . $notice;
+        }
+
+        return $text;
+    }
+
+    /**
+     * One-shot "fold is near" notice armed by Agent::maybeCompact. Consumed
+     * here, on the continuation turn — not on a turn with real input, so it
+     * never displaces what a person said.
+     */
+    protected function takeFoldNotice(AiPreset $preset): ?string
+    {
+        if ($this->pluginMetadata === null) {
+            return null;
+        }
+
+        $ns      = \App\Services\Agent\Compaction\CompactionService::NOTICE_NAMESPACE;
+        $key     = \App\Services\Agent\Compaction\CompactionService::NOTICE_PENDING;
+        $pending = $this->pluginMetadata->get($preset, $ns, $key, null);
+
+        if (!is_string($pending) || $pending === '') {
+            return null;
+        }
+
+        $this->pluginMetadata->remove($preset, $ns, $key);
+
+        return $pending;
     }
 
     protected function getCycleStartInstruction(): string

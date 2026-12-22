@@ -18,7 +18,10 @@ use Psr\Log\LoggerInterface;
  * DeepSeek AI engine implementation
  *
  * Supports DeepSeek-V3.2 via DeepSeek API (OpenAI-compatible).
- * Two modes: deepseek-chat (standard) and deepseek-reasoner (thinking/CoT).
+ * DeepSeek V4 (deepseek-v4-pro / deepseek-flash): hybrid models; thinking
+ * mode and reasoning effort are set per preset (thinking / reasoning_effort).
+ * The legacy V3 names (deepseek-chat / deepseek-reasoner) still pass through
+ * if the API accepts them.
  * Reasoner responses include reasoning_content (CoT) which is stripped from context
  * on subsequent turns per DeepSeek multi-turn spec.
  */
@@ -35,7 +38,19 @@ class DeepSeekModel implements AIModelEngineInterface
     /** Model IDs that return reasoning_content */
     protected const REASONING_MODELS = [
         'deepseek-reasoner',
+        'deepseek-v4-pro',
+        'deepseek-v4-flash',
+        'deepseek-flash',
     ];
+
+    /** Thinking toggle values sent as {"thinking": {"type": …}}; '' = not sent */
+    public const THINKING_OPTIONS = ['', 'enabled', 'disabled'];
+
+    /** reasoning_effort values; '' = not sent (model default) */
+    public const EFFORT_OPTIONS = ['', 'high', 'max'];
+
+    /** V4 output ceiling */
+    public const MAX_OUTPUT_TOKENS = 384000;
 
     public function __construct(
         protected HttpFactory $http,
@@ -74,7 +89,7 @@ class DeepSeekModel implements AIModelEngineInterface
     {
         return config(
             'ai.engines.deepseek.description',
-            'DeepSeek provides powerful language models including DeepSeek-V3.2 in standard and thinking (CoT) modes. OpenAI-compatible API with 128K context window.'
+            'DeepSeek V4 (Pro and Flash) — hybrid models with optional thinking mode and adjustable reasoning effort. OpenAI-compatible API with a 1M-token context window.'
         );
     }
 
@@ -112,7 +127,7 @@ class DeepSeekModel implements AIModelEngineInterface
             'model' => [
                 'type'             => 'dynamic_models',
                 'label'            => 'Model',
-                'description'      => 'deepseek-chat — standard mode, deepseek-reasoner — thinking/CoT mode',
+                'description'      => 'deepseek-v4-pro — strongest, deepseek-flash — fast and cheap. Both support thinking mode and a 1M-token context.',
                 'loading_text'     => 'Loading available DeepSeek models...',
                 'error_text'       => 'Failed to load models. Using fallback list.',
                 'fallback_options' => $this->getFallbackModelOptions(),
@@ -139,9 +154,9 @@ class DeepSeekModel implements AIModelEngineInterface
             'max_tokens' => [
                 'type'        => 'number',
                 'label'       => 'Max tokens',
-                'description' => 'Max output tokens. deepseek-chat: up to 8K, deepseek-reasoner: up to 64K',
+                'description' => 'Max output tokens per response (V4: up to 384K). The context window itself is 1M tokens. With thinking on, the reasoning counts towards this limit — keep it generous.',
                 'min'         => $validation['max_tokens']['min'] ?? 1,
-                'max'         => $validation['max_tokens']['max'] ?? 65536,
+                'max'         => $validation['max_tokens']['max'] ?? self::MAX_OUTPUT_TOKENS,
                 'required'    => false,
             ],
             'frequency_penalty' => [
@@ -162,6 +177,26 @@ class DeepSeekModel implements AIModelEngineInterface
                 'step'     => 0.1,
                 'required' => false,
             ],
+            'thinking' => [
+                'type'        => 'select',
+                'label'       => 'Thinking mode',
+                'description' => 'Whether the model reasons before answering. Not set = nothing is sent, the API default applies.',
+                'options'     => [
+                    'enabled'  => 'Enabled',
+                    'disabled' => 'Disabled',
+                ],
+                'required' => false,
+            ],
+            'reasoning_effort' => [
+                'type'        => 'select',
+                'label'       => 'Reasoning effort',
+                'description' => 'How hard the model thinks in thinking mode. "Max" is best for coding and agent work. Not set = nothing is sent, the API default applies.',
+                'options'     => [
+                    'high' => 'High',
+                    'max'  => 'Max',
+                ],
+                'required' => false,
+            ],
             'agent_results_role' => [
                 'type'        => 'select',
                 'label'       => 'Role for Agent Results in context',
@@ -177,14 +212,14 @@ class DeepSeekModel implements AIModelEngineInterface
             'system_prompt' => [
                 'type'        => 'textarea',
                 'label'       => 'System prompt',
-                'description' => 'Instructions for the model. Note: deepseek-reasoner ignores system prompt in some configurations.',
+                'description' => 'Instructions for the model.',
                 'placeholder' => 'You are a useful AI assistant...',
                 'required'    => false,
                 'rows'        => 6,
             ],
             'extra_body' => $this->extraBodyConfigField(
-                'disable thinking on hybrid models {"thinking": {"type": "disabled"}}',
-                '{"thinking": {"type": "disabled"}}'
+                'any extra request fields; they override the selectors above',
+                '{"reasoning_effort": "max"}'
             ),
         ];
     }
@@ -195,7 +230,7 @@ class DeepSeekModel implements AIModelEngineInterface
     public function getDefaultConfig(): array
     {
         return [
-            'model'             => config('ai.engines.deepseek.model', 'deepseek-chat'),
+            'model'             => config('ai.engines.deepseek.model', 'deepseek-v4-pro'),
             'server_url'        => config('ai.engines.deepseek.server_url', 'https://api.deepseek.com/chat/completions'),
             'models_endpoint'   => config('ai.engines.deepseek.models_endpoint', 'https://api.deepseek.com/models'),
             'max_tokens'        => (int)   config('ai.engines.deepseek.max_tokens', 4096),
@@ -219,45 +254,46 @@ class DeepSeekModel implements AIModelEngineInterface
             return $configPresets;
         }
 
+        return self::v4Presets();
+    }
+
+    /**
+     * Recommended presets for V4. Thinking with max effort for agent and coding
+     * work; Flash without thinking for quick conversation.
+     */
+    public static function v4Presets(): array
+    {
         return [
             [
-                'name'        => 'DeepSeek V3 - Conversation',
-                'description' => 'DeepSeek-chat optimized for general conversation',
+                'name'        => 'DeepSeek V4 Pro - Agent / Coding',
+                'description' => 'Thinking on, max reasoning effort — tools, code, multi-step work',
                 'config'      => [
-                    'model'       => 'deepseek-chat',
-                    'temperature' => 1.3,
-                    'top_p'       => 1.0,
-                    'max_tokens'  => 4096,
+                    'model'            => 'deepseek-v4-pro',
+                    'thinking'         => 'enabled',
+                    'reasoning_effort' => 'max',
+                    'max_tokens'       => 32768,
                 ],
             ],
             [
-                'name'        => 'DeepSeek V3 - Coding',
-                'description' => 'DeepSeek-chat optimized for coding and math tasks',
+                'name'        => 'DeepSeek V4 Pro - Conversation',
+                'description' => 'Thinking off, for natural conversation',
                 'config'      => [
-                    'model'       => 'deepseek-chat',
-                    'temperature' => 0.0,
+                    'model'       => 'deepseek-v4-pro',
+                    'thinking'    => 'disabled',
+                    'temperature' => 1.3,
                     'top_p'       => 1.0,
                     'max_tokens'  => 8192,
                 ],
             ],
             [
-                'name'        => 'DeepSeek Reasoner - Thinking',
-                'description' => 'DeepSeek-reasoner with extended Chain-of-Thought reasoning',
+                'name'        => 'DeepSeek V4 Flash - Fast',
+                'description' => 'Cheap and fast; good for summaries, compression, helpers',
                 'config'      => [
-                    'model'       => 'deepseek-reasoner',
-                    'temperature' => 1.0,
+                    'model'       => 'deepseek-flash',
+                    'thinking'    => 'disabled',
+                    'temperature' => 0.7,
                     'top_p'       => 1.0,
-                    'max_tokens'  => 32768,
-                ],
-            ],
-            [
-                'name'        => 'DeepSeek V3 - Creative',
-                'description' => 'DeepSeek-chat optimized for creative writing and poetry',
-                'config'      => [
-                    'model'       => 'deepseek-chat',
-                    'temperature' => 1.5,
-                    'top_p'       => 1.0,
-                    'max_tokens'  => 4096,
+                    'max_tokens'  => 8192,
                 ],
             ],
         ];
@@ -290,6 +326,13 @@ class DeepSeekModel implements AIModelEngineInterface
                     $errors[$field] = "{$label} must be between {$min} and {$max}";
                 }
             }
+        }
+
+        if (isset($config['thinking']) && !in_array((string) $config['thinking'], self::THINKING_OPTIONS, true)) {
+            $errors['thinking'] = 'Thinking must be empty, "enabled" or "disabled"';
+        }
+        if (isset($config['reasoning_effort']) && !in_array((string) $config['reasoning_effort'], self::EFFORT_OPTIONS, true)) {
+            $errors['reasoning_effort'] = 'Reasoning effort must be empty, "high" or "max"';
         }
 
         if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
@@ -351,6 +394,18 @@ class DeepSeekModel implements AIModelEngineInterface
                 'presence_penalty'  => (float) $this->config['presence_penalty'],
                 'stream'            => false,
             ];
+
+            // V4 thinking toggle and effort — sent only when chosen, so
+            // "Model default" leaves the API's own default in place.
+            // extra_body is merged after and can still override them.
+            $thinking = (string) ($this->config['thinking'] ?? '');
+            if (in_array($thinking, ['enabled', 'disabled'], true)) {
+                $data['thinking'] = ['type' => $thinking];
+            }
+            $effort = (string) ($this->config['reasoning_effort'] ?? '');
+            if (in_array($effort, ['high', 'max'], true)) {
+                $data['reasoning_effort'] = $effort;
+            }
 
             // Attach tool schemas when preset is in tool_calls mode.
             // tool_choice='auto' lets the model decide whether to call a tool
@@ -929,8 +984,8 @@ class DeepSeekModel implements AIModelEngineInterface
     protected function getFallbackModelOptions(): array
     {
         return [
-            'deepseek-chat'     => '⭐ DeepSeek V3 (Chat)',
-            'deepseek-reasoner' => '⭐ DeepSeek V3 (Reasoner / CoT)',
+            'deepseek-v4-pro'   => '⭐ DeepSeek V4 Pro',
+            'deepseek-flash' => '⭐ DeepSeek V4 Flash',
         ];
     }
 
@@ -940,8 +995,10 @@ class DeepSeekModel implements AIModelEngineInterface
     protected function formatModelDisplayName(string $modelId): string
     {
         return match ($modelId) {
-            'deepseek-chat'     => 'DeepSeek V3 (Chat)',
-            'deepseek-reasoner' => 'DeepSeek V3 (Reasoner / CoT)',
+            'deepseek-v4-pro'   => 'DeepSeek V4 Pro',
+            'deepseek-flash', 'deepseek-flash' => 'DeepSeek V4 Flash',
+            'deepseek-chat'     => 'DeepSeek V3 Chat (legacy)',
+            'deepseek-reasoner' => 'DeepSeek V3 Reasoner (legacy)',
             default             => ucwords(str_replace(['-', '_'], ' ', $modelId)),
         };
     }
@@ -951,6 +1008,6 @@ class DeepSeekModel implements AIModelEngineInterface
      */
     protected function isRecommendedModel(string $modelId): bool
     {
-        return in_array($modelId, ['deepseek-chat', 'deepseek-reasoner'], true);
+        return in_array($modelId, ['deepseek-v4-pro', 'deepseek-flash', 'deepseek-flash'], true);
     }
 }

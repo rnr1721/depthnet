@@ -157,6 +157,53 @@ Unload what the next work will not need (`skill unload N`).
 Facts only — the decision stays with the agent. The journal entry keeps the pure
 recap without this line.
 
+### What the compressor reads
+
+The compressor gets the folded stretch as a transcript:
+
+- the agent's turns — tool calls rendered as `plugin method: content`, not as
+  provider JSON;
+- **the result of every call** right after it (`RESULT: …`), in both
+  persistence modes: `result` rows in tool_calls mode, `system` rows in tag
+  mode. The result of the last folded turn — the row just past the fold — is
+  included too;
+- user turns and the previous recap (`PREVIOUS RECAP: …`);
+- **not** the system's own "Continue" nudges.
+
+Each result keeps its beginning and its end (the end of tool output is often
+what matters); results share a budget of about 100k characters, so a stretch
+with many large outputs gets shorter excerpts of each rather than losing some.
+
+Before this, results were not passed at all. The compressor saw an agent calling
+`cat note.md` six times and never what the note said — and wrote, honestly
+from what it saw, that the note had not been read.
+
+### What the system records next to the recap
+
+Facts about actions don't go through a retelling. Next to the compressor's
+recap, the system appends (no LLM):
+
+**The action ledger** — always, when the stretch had any tool calls. Grouped,
+with repeats counted and failures marked:
+
+```
+[Recorded by the system, not remembered — my actions in this stretch: 31, 9 different; ×N = the same action repeated N times]
+- terminal: cat ~/notes/honest_audit_decision.md ×6
+- terminal: sed -n '1,40p' src/helpers/calculate-uptime.ts ×4
+- browser open: https://example.com (failed)
+```
+
+A recap can't claim a file was never read when the ledger beside it says ×6, and
+a repeat count is itself a signal of a loop the agent can notice.
+
+**The last steps, verbatim** — in extended (work) mode only: the last 2 calls
+with their results, marked *already executed*. This is where the agent's hands
+were when the fold came. They are quoted inside the recap, not left as live
+rows: live rows would end up after the recap by id, and in tool_calls mode a
+kept tail could split an assistant/tool pair.
+
+The journal entry keeps only the compressor's recap.
+
 ### The compressor preset
 
 Compaction summarisation is done by a **separate preset** you assign as the
@@ -176,18 +223,97 @@ returns plain first-person prose — no headings, no tags, no preamble.
 The journal entry type follows the mode automatically: `observation` in extended
 (work) mode, `reflection` in normal mode.
 
+### A separate compressor for work mode
+
+A conversation and a stretch of hands-on work need different memories. The
+salience prompt keeps what was left unresolved and how the footing changed;
+for a stretch of terminal and browser work that drops exactly what matters —
+what was found, where, and what is already done.
+
+So a preset can have a second compressor, **Work-mode compressor**, used when a
+fold happens in extended (work) mode. Empty = the main compressor serves both
+modes. If the work compressor is missing or inactive, the main one is used —
+the fold is never skipped over it.
+
+A work-state prompt that fits what the compressor now receives:
+
+```
+You are the working memory of an AI agent in the middle of hands-on work.
+Below, between the CONVERSATION markers, is a stretch of the agent's own work:
+its tool calls (AGENT), what the tools returned (RESULT), messages from people
+(USER), and possibly the recap of the stretch before it (PREVIOUS RECAP). The
+stretch is about to leave the agent's working window. Write what the agent
+needs to continue the work without redoing it.
+
+Write in first person, as the agent. Short labelled lines are fine.
+
+Keep, in this order:
+- Goal: what I am working on and why, in a line or two.
+- Established: facts I learned, each with where it came from ("the note
+  ~/notes/x.md says …", "update.ts:199 returns null when …"). Concrete values
+  — paths, names, numbers, line numbers, commands that worked — exactly as
+  they appeared. Only what matters for the work.
+- Already read: files, pages and outputs I went through, so I don't open them
+  again — with their gist where it matters.
+- Decisions: what I decided and why, a line each.
+- Open: what I was in the middle of, what is unverified, the next step I meant
+  to take.
+- People: anything someone asked of me or told me that still stands.
+
+Rules:
+- Only what the transcript shows. Never say something was not read, not found
+  or not done unless the transcript plainly shows it; if unsure, say "unclear
+  whether …".
+- Results are excerpts; "… [cut] …" marks a cut. Don't fill the gaps.
+- An action repeated many times is one line.
+- The system adds a list of my actions and my last steps verbatim after your
+  text, so don't list every command — say what they established.
+- No preamble. If nothing of substance happened, say so in a line.
+```
+
+Temperature low (~0.3). The main (salience) compressor needs no change — it now
+also sees the tool results, which is all a conversation-heavy stretch needs.
+
+### "The fold is near" — a notice in work mode
+
+When a watchdog fold is about 8 messages away and the agent is in work mode,
+the agent is told once, in the continuation turn:
+
+```
+[Notice from the system: your working window will be folded in about 6 messages.
+After the fold you keep a recap, a list of your actions and your last steps — not
+the full outputs you have read. If something from this stretch matters for what
+comes next (facts, paths, findings, a half-made decision), write it to a note now.
+If you are at a natural boundary, you can also fold yourself with a focus, if the
+compact tool is available to you: [compact]what to keep[/compact]]
+```
+
+Once per window: the flag resets after every fold. A retelling is lossy and a
+chain of retellings more so; the agent's own notes are the durable path, and
+the notice gives it the chance to use them before the fold rather than after.
+Normal mode gets no notice — there a fold is ordinary, like sleep.
+
+The notice is attached only to the system's own continuation turn, never to a
+turn with real input, so it does not displace what a person said.
+
 ### Setting it up
 
 1. Create a summariser preset (system prompt in first person — see the
    reference prompts below).
 2. On your agent's preset, open **Context Compaction** and select that preset as
-   the compressor.
+   the compressor. For an agent that does hands-on work, optionally create a
+   second one with the work-state prompt above and select it as the
+   **work-mode compressor**.
 3. Optionally set a watchdog slack (start with something modest above your
    context limit).
 4. To let the agent compact on its own, enable the **Compact plugin** on the
    preset.
 
 ### Known limitation — mid-work watchdog folds
+
+*Softened since: the fold notice gives the agent a chance to save its state or
+fold on its own before the watchdog does, and the verbatim last steps keep
+the step it was on. The gate below is still not built.*
 
 The agent-turn boundary keeps the watchdog from folding a *fresh, unanswered*
 turn, and that fully covers conversational use. It does **not** yet fully cover

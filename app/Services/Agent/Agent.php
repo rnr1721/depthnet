@@ -68,6 +68,9 @@ use Psr\Log\LoggerInterface;
  */
 class Agent implements AgentInterface
 {
+    /** Work mode: give the "fold is near" notice this many messages before the watchdog */
+    private const FOLD_NOTICE_AHEAD = 8;
+
     use TracksAgentStatus;
 
     private const MODE_CYCLE  = 'cycle';
@@ -307,7 +310,44 @@ class Agent implements AgentInterface
             // No agent focus — the journal type stays mode-derived. If a goal is in
             // focus, the compressor gets it as a thread hint so the recap keeps it.
             $this->trackStatus('compact', 'watchdog', fn () => $this->compaction->compact($preset, null, $this->watchdogThreadHint($preset)));
+            return;
         }
+
+        $this->maybeNoticeFold($preset, $threshold - $activeCount);
+    }
+
+    /**
+     * Work mode: tell the agent once, a little before the watchdog folds, that
+     * the fold is coming — so what matters gets into a note (or the agent folds
+     * itself with a focus) instead of being left to a retelling. Normal mode
+     * gets no notice: there a fold is ordinary, like sleep.
+     *
+     * Shown once per window: CycleContextBuilder consumes the pending text,
+     * CompactionService resets the flag after the fold.
+     */
+    private function maybeNoticeFold(AiPreset $preset, int $remaining): void
+    {
+        if ($remaining > self::FOLD_NOTICE_AHEAD || !$this->contextModeResolver->isExtended($preset)) {
+            return;
+        }
+
+        $ns = \App\Services\Agent\Compaction\CompactionService::NOTICE_NAMESPACE;
+        if ($this->pluginMetadataService->get($preset, $ns, \App\Services\Agent\Compaction\CompactionService::NOTICE_GIVEN, false)) {
+            return;
+        }
+
+        $compact = \App\Services\Agent\Plugins\Support\CommandHint::method($preset, CompactPlugin::PLUGIN_NAME, 'execute', 'what to keep');
+
+        $text = "[Notice from the system: your working window will be folded in about {$remaining} messages. "
+            . 'After the fold you keep a recap, a list of your actions and your last steps — not the full outputs '
+            . 'you have read. If something from this stretch matters for what comes next (facts, paths, findings, '
+            . 'a half-made decision), write it to a note now. If you are at a natural boundary, you can also fold '
+            . "yourself with a focus, if the compact tool is available to you: {$compact}]";
+
+        $this->pluginMetadataService->set($preset, $ns, \App\Services\Agent\Compaction\CompactionService::NOTICE_GIVEN, true);
+        $this->pluginMetadataService->set($preset, $ns, \App\Services\Agent\Compaction\CompactionService::NOTICE_PENDING, $text);
+
+        $this->logger->info('Agent: fold notice armed', ['preset_id' => $preset->getId(), 'remaining' => $remaining]);
     }
 
     /**

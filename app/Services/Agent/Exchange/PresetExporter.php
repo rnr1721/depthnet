@@ -102,6 +102,8 @@ class PresetExporter implements PresetExporterInterface
         // self-referential links — re-expressed as *_ref instead of raw id
         'cycle_prompt_preset_id',
         'target_preset_id',
+        // link to another instance-local preset (the work-mode compressor)
+        'compressor_extended_preset_id',
         // secret — token lives in a column, stripped explicitly (never exported)
     ];
 

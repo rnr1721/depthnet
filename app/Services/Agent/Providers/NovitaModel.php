@@ -159,6 +159,16 @@ class NovitaModel implements AIModelEngineInterface
                 'step' => 0.1,
                 'required' => false
             ],
+            'enable_thinking' => [
+                'type'        => 'select',
+                'label'       => 'Thinking mode',
+                'description' => 'Novita enable_thinking. Applies to hybrid models that can switch reasoning off (e.g. Kimi K2.5, Qwen3 Flash); models that always reason ignore it. Not set = nothing is sent (Novita default: on).',
+                'options'     => [
+                    'true'  => 'Enabled',
+                    'false' => 'Disabled',
+                ],
+                'required' => false,
+            ],
             'agent_results_role' => [
                 'type' => 'select',
                 'label' => 'Role for Agent Results in context',
@@ -180,8 +190,8 @@ class NovitaModel implements AIModelEngineInterface
                 'rows' => 6
             ],
             'extra_body' => $this->extraBodyConfigField(
-                'Qwen3 thinking off {"chat_template_kwargs": {"enable_thinking": false}}; GLM / DeepSeek {"thinking": {"type": "disabled"}}',
-                '{"chat_template_kwargs": {"enable_thinking": false}}'
+                'any extra request fields, they override the selectors above; e.g. {"separate_reasoning": true}',
+                '{"separate_reasoning": true}'
             ),
         ];
     }
@@ -307,6 +317,11 @@ class NovitaModel implements AIModelEngineInterface
         // Validate server_url
         if (isset($config['server_url']) && !filter_var($config['server_url'], FILTER_VALIDATE_URL)) {
             $errors['server_url'] = 'The server URL must be a valid URL.';
+        }
+
+        if (array_key_exists('enable_thinking', $config)
+            && !in_array($config['enable_thinking'], [null, '', 'true', 'false', true, false], true)) {
+            $errors['enable_thinking'] = 'Thinking mode must be empty, "true" or "false"';
         }
 
         if ($extraBodyError = $this->extraBodyError($config['extra_body'] ?? null)) {
@@ -584,6 +599,13 @@ class NovitaModel implements AIModelEngineInterface
                 'presence_penalty'  => (float) $this->config['presence_penalty'],
                 'stream'            => false,
             ];
+
+            // Novita's own thinking switch — sent only when chosen; "Model
+            // default" leaves Novita's default (on). extra_body can override.
+            $thinking = self::thinkingFlag($this->config['enable_thinking'] ?? null);
+            if ($thinking !== null) {
+                $data['enable_thinking'] = $thinking;
+            }
 
             // Attach tool schemas when preset is in tool_calls mode.
             // tool_choice='auto' lets the model decide whether to call a tool
@@ -1098,5 +1120,18 @@ class NovitaModel implements AIModelEngineInterface
         }
 
         return $categorizedModels;
+    }
+
+    /**
+     * Normalise the stored select value to what the API expects:
+     * '' / null → not sent; 'true' / 'false' (or real booleans) → bool.
+     */
+    public static function thinkingFlag(mixed $value): ?bool
+    {
+        return match (true) {
+            $value === true, $value === 'true', $value === '1', $value === 1   => true,
+            $value === false, $value === 'false', $value === '0', $value === 0 => false,
+            default => null,
+        };
     }
 }

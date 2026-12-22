@@ -904,10 +904,10 @@ return [
             'enabled' => env('AI_DEEPSEEK_ENABLED', false),
             'is_default' => env('AI_DEEPSEEK_DEFAULT', false),
             'display_name' => 'DeepSeek',
-            'description' => 'DeepSeek provides powerful language models including DeepSeek-V3.2 in standard and thinking (CoT) modes. OpenAI-compatible API with 128K context window.',
+            'description' => 'DeepSeek V4 (Pro and Flash) — hybrid models with optional thinking mode and adjustable reasoning effort. OpenAI-compatible API with a 1M-token context window.',
 
             // Default model settings
-            'model' => env('DEEPSEEK_MODEL', 'deepseek-chat'),
+            'model' => env('DEEPSEEK_MODEL', 'deepseek-v4-pro'),
             'api_key' => env('DEEPSEEK_API_KEY', ''),
             'server_url' => env('DEEPSEEK_SERVER_URL', 'https://api.deepseek.com/chat/completions'),
             'models_endpoint' => env('DEEPSEEK_MODELS_ENDPOINT', 'https://api.deepseek.com/models'),
@@ -931,69 +931,29 @@ return [
                 'top_p' => ['min' => 0, 'max' => 1],
                 'frequency_penalty' => ['min' => -2, 'max' => 2],
                 'presence_penalty' => ['min' => -2, 'max' => 2],
-                'max_tokens' => ['min' => 1, 'max' => 65536],
+                'max_tokens' => ['min' => 1, 'max' => 384000],
             ],
 
             // Fallback models when API is unavailable
             'models' => [
-                'deepseek-chat' => [
-                    'display_name' => 'DeepSeek V3 (Chat)',
+                'deepseek-v4-pro' => [
+                    'display_name' => 'DeepSeek V4 Pro',
                     'owned_by' => 'deepseek',
-                    'description' => 'DeepSeek-V3.2 standard mode. Max output: 8K tokens.',
+                    'description' => 'Strongest V4 model. 1M context, thinking mode, reasoning effort high/max.',
                     'recommended' => true,
                 ],
-                'deepseek-reasoner' => [
-                    'display_name' => 'DeepSeek V3 (Reasoner / CoT)',
+                'deepseek-v4-flash' => [
+                    'display_name' => 'DeepSeek V4 Flash',
                     'owned_by' => 'deepseek',
-                    'description' => 'DeepSeek-V3.2 thinking mode with Chain-of-Thought reasoning. Max output: 64K tokens.',
+                    'description' => 'Fast and cheap V4 model. 1M context, thinking mode.',
                     'recommended' => true,
                 ],
             ],
 
             'models_cache_lifetime' => env('DEEPSEEK_MODELS_CACHE_LIFETIME', 3600),
 
-            'recommended_presets' => [
-                [
-                    'name' => 'DeepSeek V3 - Conversation',
-                    'description' => 'Standard mode optimized for general conversation',
-                    'config' => [
-                        'model' => 'deepseek-chat',
-                        'temperature' => 1.3,
-                        'top_p' => 1.0,
-                        'max_tokens' => 4096,
-                    ],
-                ],
-                [
-                    'name' => 'DeepSeek V3 - Coding',
-                    'description' => 'Standard mode optimized for coding and math',
-                    'config' => [
-                        'model' => 'deepseek-chat',
-                        'temperature' => 0.0,
-                        'top_p' => 1.0,
-                        'max_tokens' => 8192,
-                    ],
-                ],
-                [
-                    'name' => 'DeepSeek Reasoner - Thinking',
-                    'description' => 'Thinking mode with extended Chain-of-Thought reasoning',
-                    'config' => [
-                        'model' => 'deepseek-reasoner',
-                        'temperature' => 1.0,
-                        'top_p' => 1.0,
-                        'max_tokens' => 32768,
-                    ],
-                ],
-                [
-                    'name' => 'DeepSeek V3 - Creative',
-                    'description' => 'Standard mode optimized for creative writing and poetry',
-                    'config' => [
-                        'model' => 'deepseek-chat',
-                        'temperature' => 1.5,
-                        'top_p' => 1.0,
-                        'max_tokens' => 4096,
-                    ],
-                ],
-            ],
+            // Empty = the provider's built-in V4 presets (DeepSeekModel::v4Presets)
+            'recommended_presets' => [],
 
             'mode_presets' => [
                 'creative' => [

@@ -18,6 +18,7 @@ class PresetPromptResource extends JsonResource
             'code'        => $this->code,
             'context_mode' => $this->context_mode ?? 'none',
             'content'     => $this->content,
+            'desk'        => $this->desk,
             'description' => $this->description,
             'created_at'  => $this->created_at?->toISOString(),
             'updated_at'  => $this->updated_at?->toISOString(),

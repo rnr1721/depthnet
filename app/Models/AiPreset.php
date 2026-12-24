@@ -389,6 +389,19 @@ class AiPreset extends Model
     }
 
     /**
+     * Desk template of the active prompt: data rendered at the end of the
+     * request instead of the system prompt. '' when there is none.
+     */
+    public function getDesk(): string
+    {
+        if ($this->relationLoaded('activePrompt')) {
+            return $this->activePrompt?->getDesk() ?? '';
+        }
+
+        return $this->activePrompt()->value('desk') ?? '';
+    }
+
+    /**
      * Toggles the active prompt by code.
      * Used by the agent team.
      *

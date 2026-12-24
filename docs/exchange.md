@@ -124,7 +124,7 @@ importer refuses a version from the future rather than guessing its shape.
       "engine_config": { "api_key": null, "...": "..." },
       "preset_code": "...",
       "prompts": [
-        { "code": "default", "content": "...", "is_active": true }
+        { "code": "default", "content": "...", "desk": null, "is_active": true }
       ],
       "cycle_prompt_preset_ref": null,   // self-links are refs, not ids
       "target_preset_ref": null,

@@ -51,6 +51,11 @@ edits are versioned, this is safe: nothing is lost, and any change can be review
 or undone. This turns the prompt from a fixed artifact into something the agent
 can deliberately shape.
 
+**The desk is not part of this.** A prompt may have a [desk](../features.md) — data shown at the end of
+the context. The agent does not edit it here and it has no version history: this plugin is about who the
+agent is, not about what lies in front of it. `show` lists what is on the desk, so that the agent does not
+add it to the prompt again.
+
 **Versioning as backup.** Even without giving the agent edit rights, the version
 history means human edits from the admin UI are snapshotted too. You no longer
 need to keep manual "backup" copies of a prompt before changing it — the previous

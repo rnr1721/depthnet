@@ -37,6 +37,7 @@ class Message extends Model
     public const SOURCE_COMPACTION   = 'compaction';
     public const SOURCE_SKILL        = 'skill';
     public const SOURCE_GOAL         = 'goal_focus';
+    public const SOURCE_DESK         = 'desk';
     public const SOURCE_MESSENGER    = 'messenger';
     public const SOURCE_AGENT        = 'agent';
     public const SOURCE_HOME         = 'home';

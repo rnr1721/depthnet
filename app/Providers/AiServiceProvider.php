@@ -503,6 +503,8 @@ class AiServiceProvider extends ServiceProvider
         $this->app->bind(ContextMeterInterface::class, MessageCountMeter::class);
 
         $this->app->bind(\App\Services\Agent\ContextBuilder\ContextInjectionService::class);
+        // Must be bound: an optional constructor argument of an unbound class is left null
+        $this->app->bind(\App\Services\Agent\ContextBuilder\DeskPlacer::class);
         $this->app->bind(ContextBuilderFactoryInterface::class, ContextBuilderFactory::class);
         $this->app->singleton(ShortcodeScopeResolverServiceInterface::class, ShortcodeScopeResolverService::class);
         $this->app->singleton(PlaceholderServiceInterface::class, PlaceholderService::class);

@@ -27,6 +27,7 @@ class CreatePresetPromptRequest extends FormRequest
             ],
             'context_mode'  => ['sometimes|nullable|string|in:none,normal,extended'],
             'content'       => ['required', 'string', 'max:20000'],
+            'desk'          => ['nullable', 'string', 'max:20000'],
             'description'   => ['nullable', 'string', 'max:500'],
             'set_as_active' => ['nullable', 'boolean'],
         ];

@@ -369,6 +369,7 @@ class PresetImporter implements PresetImporterInterface
         foreach ($bundlePrompts as $bp) {
             $code    = $bp['code'] ?? 'default';
             $content = $bp['content'] ?? '';
+            $desk    = $bp['desk'] ?? null;
             $desc    = $bp['description'] ?? null;
 
             if ($placeholder && !$placeholderUsed && $placeholder->code === $code) {
@@ -377,7 +378,7 @@ class PresetImporter implements PresetImporterInterface
                 $prompt = $this->promptService->update(
                     $preset,
                     $placeholder->getId(),
-                    ['content' => $content, 'description' => $desc, 'edit_summary' => 'Imported'],
+                    ['content' => $content, 'desk' => $desk, 'description' => $desc, 'edit_summary' => 'Imported'],
                     PresetPromptVersion::BY_SYSTEM,
                     $createdBy
                 );
@@ -385,7 +386,7 @@ class PresetImporter implements PresetImporterInterface
             } else {
                 $prompt = $this->promptService->create(
                     $preset,
-                    ['code' => $code, 'content' => $content, 'description' => $desc],
+                    ['code' => $code, 'content' => $content, 'desk' => $desk, 'description' => $desc],
                     false,
                     PresetPromptVersion::BY_SYSTEM,
                     $createdBy

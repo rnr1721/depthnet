@@ -27,7 +27,7 @@ Progress notes are timestamped and accumulate over time, forming a history of wh
 Focus is independent of status: any active goal can be in focus, and at most one is in focus at a time.
 
 - `[goal focus]N[/goal]` puts goal N in focus. A previously focused goal is released (it stays active). Focusing a paused goal resumes it.
-- While a goal is in focus, its title, motivation, focus start time, progress history and the time since the last note are injected into the context as the **oldest message** — material on the agent's desk, ahead of the conversation and any compaction recap. It is not part of the system prompt and is never stored in the message history; it is rebuilt every cycle.
+- While a goal is in focus, its title, motivation, focus start time, progress history and the time since the last note are injected into the context as the **oldest message** — material on the agent's desk, ahead of the conversation and any compaction recap. If the prompt has a [desk](../features.md), the block lies there instead, at the end of the context. It is not part of the system prompt and is never stored in the message history; it is rebuilt every cycle.
 - `done`, `pause` and `drop` release the focus automatically. `[goal unfocus][/goal]` releases it without changing the status.
 - Deleting a goal (e.g. from the admin UI) also releases its focus.
 - There is no automatic timeout. If a focused goal goes quiet, the injected block shows how long ago the last progress note was — deciding whether to keep going, pause or drop is left to the agent.

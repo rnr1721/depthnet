@@ -18,6 +18,19 @@ trait AiModelPromptTrait
         if (empty($initialMessage)) {
             $initialMessage = $this->config['system_prompt'] ?? '';
         }
+
+        // The thinking cycle has put the desk at the end of the context and passes
+        // its text here. Any other caller (a voice, a compressor, a cycle prompt)
+        // runs the preset's prompt on its own: the desk then follows the prompt, so
+        // its placeholders are not silently lost.
+        $desk = $request->getAdditionalParam('desk');
+        if ($desk === null && $request->getAdditionalParam('system_prompt_override') === null) {
+            $template = $request->getPreset()->getDesk();
+            if (trim($template) !== '') {
+                $initialMessage .= "\n\n" . $template;
+            }
+        }
+
         $finalMessage = $request->getShortcodeManager()
         ->processShortcodes(
             $initialMessage,
@@ -25,8 +38,11 @@ trait AiModelPromptTrait
         );
 
         $this->requestPresetId = $request->getPreset()->getId();
-        $request->setResolvedSystemPrompt($finalMessage);
-        $this->dumpPrompt($request->getPreset()->getId(), $finalMessage);
+
+        // For people looking at what the agent saw: both halves, in reading order.
+        $seen = empty($desk) ? $finalMessage : $finalMessage . "\n\n" . $desk;
+        $request->setResolvedSystemPrompt($seen);
+        $this->dumpPrompt($request->getPreset()->getId(), $seen);
 
         return $finalMessage;
     }

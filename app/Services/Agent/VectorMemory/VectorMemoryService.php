@@ -801,16 +801,26 @@ class VectorMemoryService implements VectorMemoryServiceInterface
     public function exportVectorMemories(AiPreset $preset): array
     {
         try {
-            $memories = $this->getVectorMemories($preset);
+            $query = $this->vectorMemoryModel->newQuery()->where('preset_id', $preset->id);
+            $total = (clone $query)->count();
 
-            if ($memories->isEmpty()) {
+            if ($total === 0) {
                 return [
                     'success' => false,
                     'message' => 'No vector memories to export.'
                 ];
             }
 
-            return $this->exporter->export($preset, $memories);
+            // In small portions, newest first, and without the embeddings: they are
+            // not exported, and they are most of what a memory weighs.
+            $memories = $query
+                ->select([
+                    'id', 'domain', 'content', 'keywords', 'importance', 'access_count',
+                    'last_accessed_at', 'tfidf_vector', 'created_at', 'updated_at',
+                ])
+                ->lazyByIdDesc(200);
+
+            return $this->exporter->export($preset, $memories, $total);
 
         } catch (\Throwable $e) {
             $this->logger->error("VectorMemoryService::exportVectorMemories error: " . $e->getMessage());

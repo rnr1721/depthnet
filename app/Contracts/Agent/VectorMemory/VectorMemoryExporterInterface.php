@@ -3,7 +3,6 @@
 namespace App\Contracts\Agent\VectorMemory;
 
 use App\Models\AiPreset;
-use Illuminate\Support\Collection;
 
 /**
  * Interface for vector memory export operations
@@ -11,11 +10,13 @@ use Illuminate\Support\Collection;
 interface VectorMemoryExporterInterface
 {
     /**
-     * Export vector memories as download response
+     * Describe the download; the file itself is produced by calling 'stream',
+     * which echoes it memory by memory and keeps nothing.
      *
      * @param AiPreset $preset
-     * @param Collection $memories
-     * @return array
+     * @param iterable<\App\Models\VectorMemory> $memories
+     * @param int $total how many there will be
+     * @return array{success: bool, stream: \Closure(): void, filename: string, headers: array<string, string>}
      */
-    public function export(AiPreset $preset, Collection $memories): array;
+    public function export(AiPreset $preset, iterable $memories, int $total): array;
 }

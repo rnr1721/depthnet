@@ -741,7 +741,7 @@ class PresetService implements PresetServiceInterface
                 $prompt = $this->promptService->update(
                     $preset,
                     (int) $promptData['id'],
-                    [
+                    (array_key_exists('desk', $promptData) ? ['desk' => $promptData['desk']] : []) + [
                         'code'         => $promptData['code']        ?? $existing->code,
                         'content'      => $promptData['content']     ?? $existing->content,
                         'description'  => $promptData['description'] ?? $existing->description,
@@ -756,6 +756,7 @@ class PresetService implements PresetServiceInterface
                     [
                         'code'        => $promptData['code']        ?? 'default',
                         'content'     => $promptData['content']     ?? '',
+                        'desk'        => $promptData['desk']        ?? null,
                         'description' => $promptData['description'] ?? null,
                     ],
                     false,

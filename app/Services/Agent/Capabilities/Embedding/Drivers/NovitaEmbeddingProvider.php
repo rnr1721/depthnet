@@ -35,6 +35,7 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
     private string $baseUrl;
     private string $model;
     private ?float $relevanceFloor;
+    private ?float $linkFloor;
     private ?int   $resolvedDimension = null;
 
     public function __construct(
@@ -49,11 +50,16 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
         );
         $this->model   = $config['model'] ?? 'baai/bge-m3';
 
-        // Stored as a percentage (0–100) — the form takes whole numbers.
-        $floor = $config['relevance_floor'] ?? null;
-        $this->relevanceFloor = ($floor === null || $floor === '')
+        $this->relevanceFloor = $this->percent($config['relevance_floor'] ?? null);
+        $this->linkFloor      = $this->percent($config['link_floor'] ?? null);
+    }
+
+    /** Stored as a percentage (0–100) — the form takes whole numbers. */
+    private function percent(mixed $value): ?float
+    {
+        return ($value === null || $value === '')
             ? null
-            : max(0.0, min(1.0, ((float) $floor) / 100));
+            : max(0.0, min(1.0, ((float) $value) / 100));
     }
 
     // -------------------------------------------------------------------------
@@ -106,6 +112,16 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
                 'description' => 'Matches below this similarity are treated as noise and not returned. '
                     . 'Models differ: for some, unrelated texts already score 30–50%. Empty = each memory '
                     . 'store keeps its own default. Measure it on real memory: php artisan embedding:calibrate.',
+                'min'         => 0,
+                'max'         => 100,
+                'required'    => false,
+            ],
+            'link_floor' => [
+                'type'        => 'number',
+                'label'       => 'Link floor (%)',
+                'description' => 'Associative search only: how similar two notes must be to count as linked. '
+                    . 'Must be above what two random notes score, or everything is linked to everything. '
+                    . 'Empty = 45. embedding:calibrate suggests a value.',
                 'min'         => 0,
                 'max'         => 100,
                 'required'    => false,
@@ -163,6 +179,11 @@ class NovitaEmbeddingProvider implements EmbeddingProviderInterface
     public function getRelevanceFloor(): ?float
     {
         return $this->relevanceFloor;
+    }
+
+    public function getLinkFloor(): ?float
+    {
+        return $this->linkFloor;
     }
 
     public function getDimension(): int

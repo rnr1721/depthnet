@@ -16,7 +16,6 @@ final class MemoryKeywordFallbackRenderer extends AbstractMemoryRenderer
         parent::__construct(
             sectionType:       RagSectionType::MemoryKeywordFallback->value,
             label:             '[KEYWORD MEMORY — no embedding yet]',
-            useCompositeScore: false,
             pulse:             $pulse,
         );
     }

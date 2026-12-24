@@ -12,7 +12,6 @@ final class MemoryKeywordRenderer extends AbstractMemoryRenderer
         parent::__construct(
             sectionType:       RagSectionType::MemoryKeyword->value,
             label:             '[KEYWORD MEMORY]',
-            useCompositeScore: true,
             pulse:             $pulse,
         );
     }

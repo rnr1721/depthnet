@@ -27,6 +27,7 @@ use Psr\Log\LoggerInterface;
  *    edits (code/description) don't create versions.
  *  - revertToVersion() never mutates history; it appends a NEW version whose
  *    content equals the reverted-to version.
+ *  - The desk is not versioned: the history is about identity, not data.
  *  - Actor (edited_by / editor_user_id) is passed from the caller: the plugin
  *    passes 'agent', the controller passes 'human' + the user id, seeding/
  *    automation defaults to 'system'.
@@ -124,6 +125,7 @@ class PresetPromptService implements PresetPromptServiceInterface
                 'code'         => $data['code'],
                 'context_mode' => $data['context_mode'] ?? PresetPrompt::MODE_NONE,
                 'content'      => $data['content'],
+                'desk'         => $this->normalizeDesk($data['desk'] ?? null),
                 'description'  => $data['description'] ?? null,
             ]);
 
@@ -183,6 +185,11 @@ class PresetPromptService implements PresetPromptServiceInterface
                 'content'     => $data['content']     ?? null,
                 'description' => $data['description'] ?? null,
             ], fn ($v) => $v !== null));
+
+            // Separately: null here means "clear it", not "leave as is".
+            if (array_key_exists('desk', $data)) {
+                $prompt->update(['desk' => $this->normalizeDesk($data['desk'])]);
+            }
 
             // Snapshot ONLY when content actually changed. Metadata-only edits
             // (code/description) don't pollute history with empty versions.
@@ -363,6 +370,7 @@ class PresetPromptService implements PresetPromptServiceInterface
             'code'         => $newCode,
             'context_mode' => PresetPrompt::MODE_NONE,
             'content'      => $source->getContent(),
+            'desk'         => $source->getDesk(),
             'description'  => $source->getDescription()
                 ? $source->getDescription() . ' (copy)'
                 : null,
@@ -370,6 +378,11 @@ class PresetPromptService implements PresetPromptServiceInterface
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
+
+    private function normalizeDesk(?string $desk): ?string
+    {
+        return $desk === null || trim($desk) === '' ? null : $desk;
+    }
 
     /**
      * Append an immutable version snapshot for a prompt.

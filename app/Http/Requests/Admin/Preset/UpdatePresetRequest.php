@@ -60,6 +60,7 @@ class UpdatePresetRequest extends FormRequest
             'prompts.*.code' => ['required_with:prompts', 'string', 'max:50', 'regex:/^[a-zA-Z0-9_\-]+$/'],
             'prompts.*.context_mode' => ['nullable', 'string', 'in:none,normal,extended'],
             'prompts.*.content' => ['nullable', 'string', 'max:20000'],
+            'prompts.*.desk' => ['nullable', 'string', 'max:20000'],
             'prompts.*.description' => ['nullable', 'string', 'max:500'],
             'prompts.*.is_active' => ['nullable', 'boolean'],
             'deleted_prompt_ids' => ['nullable', 'array'],

@@ -500,7 +500,19 @@ class PromptPlugin implements CommandPluginInterface
 
         return "Your RAW active prompt ('{$active->getCode()}') — "
             . "placeholders are shown literally; this is the text edit/search works against:\n\n"
-            . $numbered;
+            . $numbered
+            . $this->deskNote($active->getDesk());
+    }
+
+    /** So that the agent does not put back into the prompt what already lies on its desk. */
+    private function deskNote(string $desk): string
+    {
+        if (!preg_match_all('/\[\[(\w+)\]\]/', $desk, $m)) {
+            return '';
+        }
+
+        return "\n\nNot in this text, but shown to you every cycle on your desk, at the end of the context: "
+            . implode(', ', array_unique($m[1])) . '. No need to add them here.';
     }
 
     /**

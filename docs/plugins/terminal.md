@@ -20,6 +20,7 @@ Enable the **Terminal** plugin in your preset settings and configure:
 | **Capture delay (milliseconds)** | Minimum wait before output is taken; also the wait for `send` and for full-screen programs (200–5000). Default: `800`. |
 | **Wait for command to finish (seconds)** | How long `execute` waits for the prompt to come back. A command still running after that is returned with a "still running" note (1–120). Default: `15`. |
 | **Command output limit (lines)** | Longer output keeps its beginning and end; the middle is replaced by a marker with the number of lines cut (20–2000). Default: `300`. |
+| **Allow the screen monitor** | Whether the agent may switch on the live screen in its system prompt. Off: `on` and `off` disappear from the tool and its instructions, and `[[terminal_screen]]` stays empty; `screen` still works. Default: on. |
 | **Sandbox user** | User to run tmux commands as inside the container. Default: `sandbox-user`. |
 
 ## Placeholder
@@ -31,6 +32,8 @@ Add this to the preset's system prompt to see the terminal screen automatically 
 ```
 
 When the monitor is off, this resolves to an empty string — the terminal keeps running silently.
+
+While it is on, the system prompt changes every cycle, so the provider's prompt cache is lost along with the context it takes. For agents that work in long runs it is usually cheaper to switch the monitor off in the settings and let them use `screen`.
 
 ## Commands
 

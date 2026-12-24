@@ -86,8 +86,10 @@ class TerminalPlugin implements CommandPluginInterface
     public function getDescription(array $config = []): string
     {
         return 'Persistent interactive terminal inside the assigned sandbox. '
-            . 'Working directory, running processes, and shell history survive between thinking cycles. '
-            . 'Control a monitor to auto-inject the current screen into terminal_screen (in system message).';
+            . 'Working directory, running processes, and shell history survive between thinking cycles.'
+            . ($this->monitorAllowed($config)
+                ? ' Control a monitor to auto-inject the current screen into terminal_screen (in system message).'
+                : '');
     }
 
     public function getInstructions(array $config = []): array
@@ -97,8 +99,10 @@ class TerminalPlugin implements CommandPluginInterface
             'Run a shell command:        [terminal]ls -la /var/www[/terminal]   (returns that command\'s whole output)',
             'Capture current screen:     [terminal screen][/terminal]',
             'Capture last 100 lines:     [terminal screen]100[/terminal]',
-            'Turn monitor ON:            [terminal on][/terminal]   (terminal_screen injected every cycle)',
-            'Turn monitor OFF:           [terminal off][/terminal]  (session keeps running)',
+            ...($this->monitorAllowed($config) ? [
+                'Turn monitor ON:            [terminal on][/terminal]   (terminal_screen injected every cycle)',
+                'Turn monitor OFF:           [terminal off][/terminal]  (session keeps running)',
+            ] : []),
             'Show session status:        [terminal status][/terminal]',
             'Reset (fresh bash):         [terminal reset][/terminal]',
             '',
@@ -137,21 +141,25 @@ class TerminalPlugin implements CommandPluginInterface
 
     public function getToolSchema(array $config = []): array
     {
+        $monitor = $this->monitorAllowed($config);
+
         return [
             'name'        => self::PLUGIN_NAME,
             'description' => 'Persistent interactive terminal (tmux) inside the sandbox. '
                 . 'Maintains shell state between cycles — working directory, running processes, history. '
                 . 'Method "execute" returns the whole output of the command (long output is cut in the middle with a marker; '
-                . 'an unfinished command is marked "still running"). '
-                . 'Method "on" injects the screen into the system prompt every cycle, "off" stops it. '
-                . 'When monitor is ON, terminal_screen in the system prompt always shows the current screen.',
+                . 'an unfinished command is marked "still running").'
+                . ($monitor
+                    ? ' Method "on" injects the screen into the system prompt every cycle, "off" stops it. '
+                        . 'When monitor is ON, terminal_screen in the system prompt always shows the current screen.'
+                    : ''),
             'parameters'  => [
                 'type'       => 'object',
                 'properties' => [
                     'method' => [
                         'type'        => 'string',
                         'description' => 'Terminal operation to perform',
-                        'enum'        => ['execute', 'send', 'screen', 'on', 'off', 'status', 'reset'],
+                        'enum'        => ['execute', 'send', 'screen', ...($monitor ? ['on', 'off'] : []), 'status', 'reset'],
                     ],
                     'content' => [
                         'type'        => 'string',
@@ -173,7 +181,7 @@ class TerminalPlugin implements CommandPluginInterface
 
                             'screen: optional line count from scrollback, e.g. "100". Default from config.',
 
-                            'on/off/status/reset: leave empty.',
+                            ($monitor ? 'on/off/' : '') . 'status/reset: leave empty.',
                         ]),
                     ],
                 ],
@@ -250,6 +258,16 @@ class TerminalPlugin implements CommandPluginInterface
                 'value'       => 300,
                 'required'    => false,
             ],
+            'allow_monitor' => [
+                'type'        => 'checkbox',
+                'label'       => 'Allow the screen monitor',
+                'description' => 'The agent can switch on a live view of the screen in its system prompt ([[terminal_screen]]). '
+                    . 'It costs context every cycle and breaks prompt caching while on. '
+                    . 'Off: the methods "on" and "off" are not offered or mentioned to the agent at all; '
+                    . 'it still reads the screen with "screen".',
+                'value'       => true,
+                'required'    => false,
+            ],
             'sandbox_user' => [
                 'type'        => 'text',
                 'label'       => 'Sandbox user',
@@ -321,6 +339,7 @@ class TerminalPlugin implements CommandPluginInterface
             'capture_delay_ms' => 800,
             'max_wait_seconds' => 15,
             'output_limit_lines' => 300,
+            'allow_monitor'    => true,
             'sandbox_user'     => 'sandbox-user',
             'prompt_pattern'   => '/[$#>]\s*$/',
         ];
@@ -491,6 +510,11 @@ class TerminalPlugin implements CommandPluginInterface
             return 'Error: Terminal plugin is disabled.';
         }
 
+        if (!$this->monitorAllowed($context->config)) {
+            return 'Error: The screen monitor is switched off in the settings. Look at the screen with '
+                . CommandHint::method($context->preset, self::PLUGIN_NAME, 'screen') . '.';
+        }
+
         $this->pluginMetadata->set($context->preset, self::PLUGIN_NAME, self::META_MONITOR, true);
 
         return 'Terminal monitor ON — terminal_screen will show the current screen in your prompt every cycle.';
@@ -537,12 +561,12 @@ class TerminalPlugin implements CommandPluginInterface
             ? 'ON (screen injected into prompt every cycle)'
             : 'OFF (manual snapshot: ' . CommandHint::method($context->preset, self::PLUGIN_NAME, 'screen') . ')';
 
-        return implode("\n", [
+        return implode("\n", array_filter([
             'Terminal status:',
             '  Sandbox:      ' . $sandboxId,
             '  tmux session: ' . ($sessionAlive ? 'running' : 'stopped'),
-            '  Monitor:      ' . $monitorText,
-        ]);
+            $this->monitorAllowed($context->config) ? '  Monitor:      ' . $monitorText : null,
+        ]));
     }
 
     /**
@@ -632,9 +656,16 @@ class TerminalPlugin implements CommandPluginInterface
         return $assigned['sandbox_id'];
     }
 
+    /** Absent in presets saved before the setting existed: allowed, as before. */
+    private function monitorAllowed(array $config): bool
+    {
+        return filter_var($config['allow_monitor'] ?? true, FILTER_VALIDATE_BOOL);
+    }
+
     private function isMonitorOn(PluginExecutionContext $context): bool
     {
-        return (bool) $this->pluginMetadata->get(
+        // The switch in the settings wins over a monitor the agent left on
+        return $this->monitorAllowed($context->config) && (bool) $this->pluginMetadata->get(
             $context->preset,
             self::PLUGIN_NAME,
             self::META_MONITOR,

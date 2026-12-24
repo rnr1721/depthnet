@@ -24,6 +24,7 @@ use App\Contracts\Agent\ToolSchemaBuilderInterface;
 use App\Contracts\Chat\ChatStatusServiceInterface;
 use App\Models\AiPreset;
 use App\Services\Agent\Capabilities\Vision\NativeImageContextPreparer;
+use App\Services\Agent\ContextBuilder\DeskPlacer;
 use App\Services\Agent\DTO\ModelRequestDTO;
 use App\Services\Agent\Plugins\CompactPlugin;
 use App\Services\Agent\Plugins\ReflectPlugin;
@@ -104,6 +105,7 @@ class Agent implements AgentInterface
         protected ?ModePromptSwitcherInterface $modePromptSwitcher = null,
         protected ?GoalServiceInterface $goalService = null,
         protected ?NativeImageContextPreparer $nativeImages = null,
+        protected ?DeskPlacer $deskPlacer = null,
     ) {
     }
 
@@ -202,6 +204,10 @@ class Agent implements AgentInterface
             $this->trackStatus('reasoning', null, fn () => $this->runPrePass($currentEngine, $context, $preset));
         }
 
+        // After the pre-pass: its result, [[reasoning]], may lie on the desk.
+        [$context, $deskParams] = $this->withDesk($context, $preset);
+        $additionalParams += $deskParams;
+
         return $this->trackStatus('generate', $this->modelLabel($preset), fn () => $currentEngine->generate(
             new ModelRequestDTO(
                 $preset,
@@ -213,6 +219,24 @@ class Agent implements AgentInterface
                 $additionalParams
             )
         ));
+    }
+
+    /**
+     * Put the desk (current state and data) before the last turn.
+     *
+     * @return array{0: array, 1: array} context and the request params that tell
+     *         the engine the desk is dealt with; empty when it could not be
+     *         rendered, then the prompt trait falls back to the system prompt
+     */
+    private function withDesk(array $context, AiPreset $preset): array
+    {
+        if ($this->deskPlacer === null) {
+            return [$context, []];
+        }
+
+        $placed = $this->deskPlacer->place($context, $preset);
+
+        return [$placed['context'], $placed['desk'] === null ? [] : ['desk' => $placed['desk']]];
     }
 
     /**
@@ -474,6 +498,7 @@ class Agent implements AgentInterface
             }
 
             $preContext = $this->swapTrailingUserTurn($context, $instruction);
+            [$preContext, $deskParams] = $this->withDesk($preContext, $preset);
 
             $response = $engine->generate(
                 new ModelRequestDTO(
@@ -483,7 +508,7 @@ class Agent implements AgentInterface
                     $this->shortcodeManagerService,
                     $this->pluginMetadataService,
                     $preContext,
-                    [] // no tools — pre-pass produces text, not tool calls
+                    $deskParams // no tools — pre-pass produces text, not tool calls
                 )
             );
 

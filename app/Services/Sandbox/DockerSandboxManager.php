@@ -34,6 +34,9 @@ class DockerSandboxManager implements SandboxBackendInterface
 
     use SandboxLoggerTrait;
 
+    /** Auto-detected manager container; looked up once per instance */
+    private ?string $detectedManager = null;
+
     public function __construct(
         protected readonly LoggerInterface $logger,
         protected readonly Filesystem $files,
@@ -61,6 +64,10 @@ class DockerSandboxManager implements SandboxBackendInterface
      */
     private function getManagerContainer(): string
     {
+        if ($this->detectedManager !== null) {
+            return $this->detectedManager;
+        }
+
         $defaultContainer = $this->config->get('sandbox.manager.container_name', 'depthnet-sandbox-manager-1');
 
         // If container name was provided in constructor and it's not the default, use it
@@ -73,6 +80,7 @@ class DockerSandboxManager implements SandboxBackendInterface
             $detected = $this->detectManagerContainer();
             if ($detected) {
                 $this->managerContainer = $detected;
+                $this->detectedManager  = $detected;
                 return $detected;
             }
         } catch (\Exception $e) {
@@ -233,8 +241,12 @@ class DockerSandboxManager implements SandboxBackendInterface
     ): ExecutionResult {
         $timeout = $timeout ?? $this->config->get('sandbox.sandbox.default_timeout', 30);
 
-        if (!$this->sandboxExists($sandboxId)) {
-            throw new SandboxNotFoundException("Sandbox '{$sandboxId}' not found");
+        // No sandboxExists() here: it lists every container (a dozen docker calls)
+        // and manager.sh exec checks the container itself. The id still has to
+        // be a plain container name and never the manager.
+        if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*$/D', $sandboxId)
+            || str_contains($this->getSandboxPrefix() . '-' . $sandboxId, $this->getManagerPattern())) {
+            throw new SandboxNotFoundException($sandboxId);
         }
 
         $this->log('Executing command in sandbox', [
@@ -257,6 +269,15 @@ class DockerSandboxManager implements SandboxBackendInterface
         $startTime = microtime(true);
         $result = $this->executeManagerCommand($managerCommand, $timeout + 5);
         $executionTime = microtime(true) - $startTime;
+
+        // Written by manager.sh when there is no such container. A stopped one
+        // is reported the same way plus its logs, and is returned as a result.
+        $containerName = $this->getSandboxPrefix() . '-' . $sandboxId;
+        if ($result['exit_code'] === 1
+            && $result['error'] === "Error: Sandbox {$containerName} not found or not running"
+            && !str_contains($result['output'], 'Container exists but is stopped')) {
+            throw new SandboxNotFoundException($sandboxId);
+        }
 
         $timedOut = $result['exit_code'] === 124; // timeout exit code
 
@@ -475,16 +496,6 @@ class DockerSandboxManager implements SandboxBackendInterface
         $this->log('Executing manager command', ['command' => $command], 'debug');
 
         $managerContainer = $this->getManagerContainer();
-
-        // First, lets test if script exists and is executable
-        $testCommand = sprintf(
-            'docker exec %s test -x %s && echo "OK" || echo "FAIL"',
-            escapeshellarg($managerContainer),
-            escapeshellarg($this->managerScriptPath)
-        );
-
-        $testResult = shell_exec($testCommand);
-        $this->log('Script test result', ['result' => trim($testResult ?? '')], 'debug');
 
         // Split command into parts for proper docker exec
         $parts = explode(' ', $command, 2);

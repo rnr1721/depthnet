@@ -17,7 +17,9 @@ rain 12°C · sunset in 5h23m
 
 Without pulse enabled, the second line shortens to just `cycle N today · last Nm ago` and the `day N · pulse M/1000` part is omitted. Without `birth_date`, both `day N` and `age` are skipped.
 
-The snapshot is split into four logical lines so the agent reads them at different levels:
+With **Token use** switched on, a fifth line describes the weight of the previous cycle (see [below](#token-use)).
+
+The snapshot is split into logical lines so the agent reads them at different levels:
 
 | Line | Purpose |
 |---|---|
@@ -25,6 +27,7 @@ The snapshot is split into four logical lines so the agent reads them at differe
 | Line 2 | The agent's own time — day of life, pulse, cycle rhythm |
 | Line 3 | Background context — age, progress through day/week/year |
 | Line 4 | World — weather, sunset/sunrise countdown (live data only) |
+| Line 5 | Weight — token use of the previous cycle (live data only, off by default) |
 
 | Field | Description |
 |---|---|
@@ -52,8 +55,24 @@ Enable the **Rhythm** plugin in your preset settings and configure:
 | **Agent birth date** | Used to calculate day of life and age. Required for pulse-based features to feel grounded — without it, the agent has no biographical anchor. Leave empty to disable. |
 | **Latitude / Longitude** | Coordinates for weather and sunset data. Leave empty to skip weather. |
 | **Enable Pulse** | Adds the subjective time unit (`day N · pulse M/1000`) to the snapshot. Off by default — turn on for agents where temporal identity matters. |
+| **Token use** | How the agent perceives its own token use: not at all (default), as a feeling, or as numbers. |
 | **Weather cache (minutes)** | How long to cache weather data from Open-Meteo (5–120). Default: `30`. Weather data is fetched from [Open-Meteo](https://open-meteo.com/) — free, no API key required. |
 | **Timezone** | PHP timezone string, e.g. `Europe/Kyiv`. Defaults to the application timezone. |
+
+## Token use
+
+A sense of the agent's own weight, in one of three modes:
+
+| Mode | Line in the snapshot |
+|---|---|
+| Do not show (default) | — |
+| As a feeling | `last cycle: context heavier than usual · answer as usual` |
+| As numbers | `last cycle: context 48k · answer 2k tokens · today 214k in, 9.1k out` |
+
+- *Context* is everything the agent was holding in mind (input), *answer* is what it thought and wrote (output). Helpers — RAG, voices, compaction — are not included.
+- It is about the **previous** cycle: when the prompt is built, the current one has not happened yet.
+- "Usual" is the median of the agent's own last 50 cycles, so every agent has its own scale and it moves along with the agent. Below half of the usual is *much lighter*, up to 80% *lighter*, up to 125% *as usual*, up to double *heavier*, above that *much heavier*. Until there are 10 cycles to compare with, the line says so.
+- Money is deliberately left out; costs are on *Admin → Token usage*.
 
 ## Placeholder
 

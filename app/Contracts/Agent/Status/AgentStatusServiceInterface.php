@@ -46,6 +46,13 @@ interface AgentStatusServiceInterface
      */
     public function usage(string $provider, ?string $model, array $tokens): void;
 
+    /**
+     * The cycle running in this process and its innermost phase; null outside one.
+     *
+     * @return array{preset_id: int, cycle_id: string, phase: ?string}|null
+     */
+    public function currentCycle(): ?array;
+
     /** Point-in-time event on the current phase (e.g. http.retry). */
     public function event(string $name, array $attributes = []): void;
 

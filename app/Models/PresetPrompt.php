@@ -33,6 +33,7 @@ class PresetPrompt extends Model
         'code',
         'context_mode',
         'content',
+        'desk',
         'description',
     ];
 
@@ -73,6 +74,15 @@ class PresetPrompt extends Model
     public function getContent(): string
     {
         return $this->content ?? '';
+    }
+
+    /**
+     * The template of the desk (see DeskPlacer); '' when there is none.
+     * Not versioned: the history is about who the agent is, not what lies on its desk.
+     */
+    public function getDesk(): string
+    {
+        return $this->desk ?? '';
     }
 
     public function getDescription(): ?string

@@ -2,6 +2,7 @@
 
 namespace App\Services\Agent\Providers\Traits;
 
+use App\Contracts\Agent\Usage\UsageRecorderInterface;
 use App\Services\Agent\Errors\TransientErrorClassifier;
 use App\Services\Agent\Providers\Support\ModelCallLimit;
 use App\Services\Agent\Status\TracksAgentStatus;
@@ -81,7 +82,8 @@ trait RetriesTransientErrors
     }
 
     /**
-     * Report token usage of a successful call (status bar timeline + telemetry).
+     * Report token usage of a successful call (status bar timeline + telemetry
+     * + the usage statistics table).
      *
      * Accepts both shapes:
      *   OpenAI-compatible: prompt_tokens, completion_tokens,
@@ -90,7 +92,7 @@ trait RetriesTransientErrors
      *   Anthropic:         input_tokens (excludes cache!), output_tokens,
      *                      cache_read_input_tokens, cache_creation_input_tokens
      *
-     * Never throws; no-op outside an agent cycle.
+     * Never throws. Outside an agent cycle only the statistics table is written.
      */
     protected function reportUsage(?array $usage, ?string $model = null): void
     {
@@ -99,13 +101,17 @@ trait RetriesTransientErrors
         }
 
         try {
+            // null = the provider did not say; not the same as "nothing was cached"
+            $cacheWrite = null;
+
             if (isset($usage['prompt_tokens']) || isset($usage['completion_tokens'])) {
+                $cacheRead = $usage['prompt_tokens_details']['cached_tokens']
+                    ?? $usage['prompt_cache_hit_tokens'] ?? null;
                 $tokens = [
                     'input'      => (int) ($usage['prompt_tokens'] ?? 0),
                     'output'     => (int) ($usage['completion_tokens'] ?? 0),
                     'reasoning'  => (int) ($usage['completion_tokens_details']['reasoning_tokens'] ?? 0),
-                    'cache_read' => (int) ($usage['prompt_tokens_details']['cached_tokens']
-                        ?? $usage['prompt_cache_hit_tokens'] ?? 0),
+                    'cache_read' => (int) ($cacheRead ?? 0),
                 ];
             } else {
                 $cacheRead  = (int) ($usage['cache_read_input_tokens'] ?? 0);
@@ -122,9 +128,32 @@ trait RetriesTransientErrors
             $model  ??= property_exists($this, 'model') ? ($this->model ?? null) : null;
 
             $this->agentStatus()?->usage($provider, $model, $tokens);
+
+            app(UsageRecorderInterface::class)->record(
+                $provider,
+                $model,
+                [
+                    'input'       => $tokens['input'],
+                    'output'      => $tokens['output'],
+                    'reasoning'   => $tokens['reasoning'] ?? 0,
+                    'cache_read'  => $cacheRead !== null ? (int) $cacheRead : null,
+                    'cache_write' => $cacheWrite,
+                ],
+                $this->requestPresetId ?? null,
+                $this->reportedCost($usage),
+            );
         } catch (\Throwable) {
             // usage reporting is best-effort
         }
+    }
+
+    /**
+     * Price of the call in USD, for providers that return it with the usage.
+     * null = the provider does not say; the price table is used instead.
+     */
+    protected function reportedCost(array $usage): ?float
+    {
+        return null;
     }
 
     // ── Extra request body (per-preset provider flags) ───────────────────────

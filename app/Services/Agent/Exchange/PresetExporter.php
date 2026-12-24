@@ -338,6 +338,7 @@ class PresetExporter implements PresetExporterInterface
         return $preset->prompts()->orderBy('created_at')->get()->map(fn ($p) => [
             'code'        => $p->code,
             'content'     => $p->getContent(),   // source of truth (revert overwrites it)
+            'desk'        => $p->desk,
             'description' => $p->description,
             'is_active'   => $p->getId() === $activeId,
         ])->all();

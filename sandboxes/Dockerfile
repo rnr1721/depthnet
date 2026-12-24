@@ -38,7 +38,7 @@ RUN groupadd -g ${DOCKER_GID} docker \
 RUN echo './scripts/welcome.sh' >> /home/sandbox-manager/.bashrc \
  && echo 'alias sm="./scripts/manager.sh"' >> /home/sandbox-manager/.bashrc \
  && echo 'alias manager="./scripts/manager.sh"' >> /home/sandbox-manager/.bashrc \
- && echo 'export PS1="\[\e[0;33m\]\u@\h \[\e[0;32m\]\w \[\e[0;36m\]\t\[\e[0m\] \$ "' >> /home/sandbox-manager/.bashrc
+ && printf '%s\n' 'export PS1="\[\e[0;33m\]\u@\h \[\e[0;32m\]\w \[\e[0;36m\]\t\[\e[0m\] \$ "' >> /home/sandbox-manager/.bashrc
 
 USER sandbox-manager
 

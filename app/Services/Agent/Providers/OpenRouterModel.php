@@ -928,4 +928,18 @@ class OpenRouterModel implements AIModelEngineInterface
         }
         return false;
     }
+
+    /**
+     * OpenRouter bills in USD credits and returns the charge as usage.cost.
+     * With the user's own provider key (BYOK) that is only OpenRouter's fee,
+     * so it says nothing about the real price.
+     */
+    protected function reportedCost(array $usage): ?float
+    {
+        if (!is_numeric($usage['cost'] ?? null) || !empty($usage['is_byok'])) {
+            return null;
+        }
+
+        return (float) $usage['cost'];
+    }
 }

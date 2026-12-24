@@ -24,6 +24,7 @@ class DeepSeekReasoningReplayTest extends TestCase
         $preset = Mockery::mock(AiPreset::class);
         $preset->shouldReceive('getId')->andReturn(999999);
         $preset->shouldReceive('getSystemPrompt')->andReturn('sys');
+        $preset->shouldReceive('getDesk')->andReturn('');
 
         $shortcodes = Mockery::mock(ShortcodeManagerServiceInterface::class);
         $shortcodes->shouldReceive('processShortcodes')->andReturnUsing(fn ($t) => $t);

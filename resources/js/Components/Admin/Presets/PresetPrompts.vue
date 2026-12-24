@@ -121,23 +121,9 @@
                     <textarea :ref="el => textareaRefs[prompt._key] = el" v-model="prompt.content" rows="6" :class="[
                         'w-full rounded-xl border-0 ring-1 ring-inset focus:ring-2 focus:ring-indigo-500 transition-all px-4 py-3 text-sm',
                         isDark ? 'bg-gray-600 text-white ring-gray-500 placeholder-gray-400' : 'bg-white text-gray-900 ring-gray-300 placeholder-gray-500'
-                    ]" :placeholder="t('p_modal_system_prompt_desc')" @keydown="e => handleKeydown(e, prompt)"
+                    ]" :placeholder="t('p_modal_system_prompt_desc')" @focus="insertTarget[prompt._key] = 'content'"
+                        @keydown="e => handleKeydown(e, prompt)"
                         @beforeinput="e => handleBeforeInput(e, prompt)"></textarea>
-
-                    <!-- Placeholder insert buttons -->
-                    <div v-if="placeholders && Object.keys(placeholders).length > 0" class="flex flex-wrap gap-2 mt-2">
-                        <button v-for="(description, key) in placeholders" :key="key" type="button"
-                            @click="insertPlaceholder(key, prompt)" :title="description" :class="[
-                                'inline-flex items-center px-2 py-1 text-xs rounded-md transition-colors',
-                                isDark ? 'bg-green-900 text-green-200 hover:bg-green-800' : 'bg-green-100 text-green-800 hover:bg-green-200'
-                            ]">
-                            <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                    d="M12 4v16m8-8H4" />
-                            </svg>
-                            [[{{ key }}]]
-                        </button>
-                    </div>
 
                     <!-- Char counter + clear -->
                     <div class="flex justify-between items-center text-xs mt-1"
@@ -150,6 +136,58 @@
                             {{ t('p_modal_clear') }}
                         </button>
                     </div>
+                </div>
+
+                <!-- Desk: data shown at the end of the request, not versioned -->
+                <div class="mt-4">
+                    <label :for="`desk_${prompt._key}`"
+                        :class="['block text-sm font-medium mb-1', isDark ? 'text-gray-200' : 'text-gray-700']">
+                        {{ t('prompt_desk_label') }}
+                    </label>
+                    <p :class="['text-xs mb-2', isDark ? 'text-gray-400' : 'text-gray-500']">
+                        {{ t('prompt_desk_hint') }}
+                    </p>
+                    <textarea :id="`desk_${prompt._key}`" :ref="el => deskRefs[prompt._key] = el" v-model="prompt.desk"
+                        rows="4" :class="[
+                            'w-full rounded-xl border-0 ring-1 ring-inset focus:ring-2 focus:ring-indigo-500 transition-all px-4 py-3 text-sm',
+                            isDark ? 'bg-gray-600 text-white ring-gray-500 placeholder-gray-400' : 'bg-white text-gray-900 ring-gray-300 placeholder-gray-500'
+                        ]" :placeholder="t('prompt_desk_placeholder')" @focus="insertTarget[prompt._key] = 'desk'"
+                        @keydown="e => handleKeydown(e, prompt, 'desk')"
+                        @beforeinput="e => handleBeforeInput(e, prompt, 'desk')"></textarea>
+
+                    <div class="flex justify-between items-center text-xs mt-1"
+                        :class="isDark ? 'text-gray-400' : 'text-gray-500'">
+                        <span :class="{ 'text-red-500': (prompt.desk || '').length > maxLength }">
+                            {{ t('p_modal_symbols') }}: {{ (prompt.desk || '').length }} / {{ maxLength }}
+                        </span>
+                        <button v-if="prompt.desk" type="button" @click="prompt.desk = ''"
+                            class="text-red-500 hover:text-red-600 underline">
+                            {{ t('p_modal_clear') }}
+                        </button>
+                    </div>
+                    <p v-if="inBoth(prompt).length" :class="['mt-1 text-xs', isDark ? 'text-amber-300' : 'text-amber-700']">
+                        {{ t('prompt_desk_duplicates') }} {{ inBoth(prompt).join(', ') }}
+                    </p>
+                </div>
+
+                <!-- Placeholder insert buttons: into the field edited last -->
+                <p v-if="placeholders && Object.keys(placeholders).length > 0"
+                    :class="['text-xs mt-3', isDark ? 'text-gray-400' : 'text-gray-500']">
+                    {{ t('prompt_insert_into') }}
+                    {{ insertTarget[prompt._key] === 'desk' ? t('prompt_desk_label') : t('p_modal_system_message') }}
+                </p>
+                <div v-if="placeholders && Object.keys(placeholders).length > 0" class="flex flex-wrap gap-2 mt-2">
+                    <button v-for="(description, key) in placeholders" :key="key" type="button"
+                        @click="insertPlaceholder(key, prompt)" :title="description" :class="[
+                            'inline-flex items-center px-2 py-1 text-xs rounded-md transition-colors',
+                            isDark ? 'bg-green-900 text-green-200 hover:bg-green-800' : 'bg-green-100 text-green-800 hover:bg-green-200'
+                        ]">
+                        <svg class="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                d="M12 4v16m8-8H4" />
+                        </svg>
+                        [[{{ key }}]]
+                    </button>
                 </div>
             </div>
         </div>
@@ -222,6 +260,7 @@ function buildLocal(presetValue) {
         code: 'default',
         context_mode: 'none',
         content: '',
+        desk: '',
         description: '',
         is_active: true,
     }];
@@ -237,6 +276,8 @@ function resolveActiveIndex(list) {
 
 const activeIndex = ref(resolveActiveIndex(prompts.value));
 const textareaRefs = ref({});
+const deskRefs = ref({});
+const insertTarget = ref({}); // prompt._key -> 'content' | 'desk', the field edited last
 const deletedIds = ref([]); // IDs of existing prompts removed in this session
 
 // ── Sync back to form (debounced) ─────────────────────────────────────────────
@@ -254,6 +295,7 @@ function emitUpdateNow() {
         code: p.code,
         context_mode: p.context_mode ?? 'none',
         content: p.content,
+        desk: p.desk ?? '',
         description: p.description,
         is_active: i === activeIndex.value,
     }));
@@ -305,7 +347,7 @@ function setActive(index) {
 
 function addPrompt() {
     prompts.value.push({
-        _key: makeKey(), id: null, code: '', context_mode: 'none', content: '', description: '', is_active: false,
+        _key: makeKey(), id: null, code: '', context_mode: 'none', content: '', desk: '', description: '', is_active: false,
     });
 }
 
@@ -330,6 +372,7 @@ function duplicatePrompt(index) {
         code: src.code ? src.code + '_copy' : '',
         context_mode: 'none',
         content: src.content,
+        desk: src.desk,
         description: src.description ? src.description + ' (copy)' : '',
         is_active: false,
     });
@@ -346,20 +389,28 @@ const placeholderRegex = computed(() => {
 });
 
 function insertPlaceholder(placeholder, prompt) {
-    const textarea = textareaRefs.value[prompt._key];
+    const field = insertTarget.value[prompt._key] ?? 'content';
+    const textarea = (field === 'desk' ? deskRefs : textareaRefs).value[prompt._key];
     if (!textarea) return;
 
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
-    const current = prompt.content || '';
+    const current = prompt[field] || '';
 
-    prompt.content = current.substring(0, start) + `[[${placeholder}]]` + current.substring(end);
+    prompt[field] = current.substring(0, start) + `[[${placeholder}]]` + current.substring(end);
 
     nextTick(() => {
         textarea.focus();
         const pos = start + placeholder.length + 4;
         textarea.setSelectionRange(pos, pos);
     });
+}
+
+// A placeholder left in the system message as well keeps breaking the cache there.
+function inBoth(prompt) {
+    const keys = text => new Set(((text || '').match(/\[\[\w+\]\]/g)) || []);
+    const inContent = keys(prompt.content);
+    return [...keys(prompt.desk)].filter(k => inContent.has(k));
 }
 
 function findPlaceholderAt(text, position) {
@@ -374,7 +425,7 @@ function findPlaceholderAt(text, position) {
     return null;
 }
 
-function handleKeydown(event, prompt) {
+function handleKeydown(event, prompt, field = 'content') {
     const ta = event.target;
     const { selectionStart: ss, selectionEnd: se, value } = ta;
     if (event.key !== 'Backspace' && event.key !== 'Delete') return;
@@ -384,11 +435,11 @@ function handleKeydown(event, prompt) {
     if (!ph) return;
 
     event.preventDefault();
-    prompt.content = value.substring(0, ph.start) + value.substring(ph.end);
+    prompt[field] = value.substring(0, ph.start) + value.substring(ph.end);
     nextTick(() => { ta.focus(); ta.setSelectionRange(ph.start, ph.start); });
 }
 
-function handleBeforeInput(event, prompt) {
+function handleBeforeInput(event, prompt, field = 'content') {
     if (event.inputType !== 'insertText' && event.inputType !== 'insertCompositionText') return;
     const ta = event.target;
     const { selectionStart: ss, selectionEnd: se, value } = ta;
@@ -398,7 +449,7 @@ function handleBeforeInput(event, prompt) {
     if (!ph) return;
 
     event.preventDefault();
-    prompt.content = value.substring(0, ph.start) + event.data + value.substring(ph.end);
+    prompt[field] = value.substring(0, ph.start) + event.data + value.substring(ph.end);
     nextTick(() => { ta.focus(); const p = ph.start + event.data.length; ta.setSelectionRange(p, p); });
 }
 </script>

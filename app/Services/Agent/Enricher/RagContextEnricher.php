@@ -277,13 +277,14 @@ class RagContextEnricher implements RagContextEnricherInterface
         $searchLimit = $config->getRagResults();
 
         $primaryResults        = [];
+        $directResults         = [];
         $supplementResultsOnce = [];
         $allFlatResults        = [];
 
         // Vector memory
         if ($config->hasVectorMemory()) {
             try {
-                [$primaryResults, $supplementResultsOnce, $embeddingDown] = $this->runVectorSearch(
+                [$primaryResults, $directResults, $supplementResultsOnce, $embeddingDown] = $this->runVectorSearch(
                     $preset,
                     $queries[0],
                     $ragMode,
@@ -300,7 +301,7 @@ class RagContextEnricher implements RagContextEnricherInterface
                 foreach ($primaryResults as $r) {
                     $seenIds['vm:' . ($r['document'] ?? $r['memory'])->id] = true;
                 }
-                foreach ($supplementResultsOnce as $r) {
+                foreach (array_merge($directResults, $supplementResultsOnce) as $r) {
                     $seenIds['vm:' . ($r['document'] ?? $r['memory'])->id] = true;
                 }
 
@@ -317,8 +318,12 @@ class RagContextEnricher implements RagContextEnricherInterface
                         foreach ($flatSearch['results'] ?? [] as $r) {
                             $key = 'vm:' . ($r['document'] ?? $r['memory'])->id;
                             if (!isset($seenIds[$key])) {
-                                $allFlatResults[] = $r;
-                                $seenIds[$key]    = true;
+                                if ($this->isKeywordFallback($r)) {
+                                    $supplementResultsOnce[] = $r;
+                                } else {
+                                    $allFlatResults[] = $r;
+                                }
+                                $seenIds[$key] = true;
                             }
                         }
                     }
@@ -371,7 +376,7 @@ class RagContextEnricher implements RagContextEnricherInterface
             try {
                 $retrievedText = $this->collectRetrievedText(
                     $primaryResults,
-                    $supplementResultsOnce,
+                    array_merge($directResults, $supplementResultsOnce),
                     $allFlatResults,
                     $journalAnchors,
                     $queries,
@@ -468,6 +473,7 @@ class RagContextEnricher implements RagContextEnricherInterface
             'mode'              => $ragMode,
             'engine'            => $ragEngine,
             'primaryResults'    => $primaryResults,
+            'directResults'     => $directResults,
             'supplementResults' => $supplementResultsOnce,
             'flatResults'       => $allFlatResults,
             'journalAnchors'    => $journalAnchors,
@@ -482,6 +488,7 @@ class RagContextEnricher implements RagContextEnricherInterface
     private function isRetrievalEmpty(array $retrieval): bool
     {
         return empty($retrieval['primaryResults'])
+            && empty($retrieval['directResults'])
             && empty($retrieval['supplementResults'])
             && empty($retrieval['flatResults'])
             && empty($retrieval['journalAnchors'])
@@ -516,7 +523,17 @@ class RagContextEnricher implements RagContextEnricherInterface
             );
         }
 
-        // ── Memory: keyword fallback (tfidf_fallback from supplement)
+        // ── Memory: direct matches next to the associative ones
+        if (!empty($retrieval['directResults'])) {
+            $sections[] = $this->buildPrimaryMemorySection(
+                $retrieval['directResults'],
+                VectorMemoryFactoryInterface::MODE_FLAT,
+                $retrieval['engine'],
+                $renderOptions,
+            );
+        }
+
+        // ── Memory: keyword fallback (records without an embedding)
         if (!empty($retrieval['supplementResults'])) {
             $sections[] = new RagSection(
                 type:          RagSectionType::MemoryKeywordFallback->value,
@@ -619,13 +636,27 @@ class RagContextEnricher implements RagContextEnricherInterface
                 metadata: array_filter([
                     'text'            => $memory->getTextContent(),
                     'created_at_iso'  => $created?->format(\DateTimeInterface::ATOM),
-                    'composite_score' => $r['composite_score'] ?? null,
+                    'similarity'      => $r['similarity'] ?? null,
+                    'linked'          => $this->isLinked($r) ?: null,
                     'source'          => $r['source'] ?? null,
                 ], fn ($v) => $v !== null),
             );
         }
 
         return $items;
+    }
+
+    /** Matched by words because the record has no vector yet: another scale than cosine. */
+    private function isKeywordFallback(array $result): bool
+    {
+        return ($result['source'] ?? '') === 'tfidf_fallback';
+    }
+
+    /** Reached through another memory, not by similarity to the query. */
+    private function isLinked(array $result): bool
+    {
+        return in_array($result['source'] ?? '', ['embedding_graph_hop', 'cross_domain_bridge'], true)
+            || ($result['chain_step'] ?? 0) > 0;
     }
 
     /**
@@ -800,7 +831,7 @@ class RagContextEnricher implements RagContextEnricherInterface
             }
         }
 
-        $supplementResults = [];
+        $directResults = [];
 
         if ($mode === VectorMemoryFactoryInterface::MODE_ASSOCIATIVE) {
             $flatService = $this->vectorMemoryFactory->make(VectorMemoryFactoryInterface::MODE_FLAT, $engine);
@@ -814,24 +845,17 @@ class RagContextEnricher implements RagContextEnricherInterface
                 foreach ($flatSearch['results'] ?? [] as $r) {
                     $key = 'vm:' . ($r['document'] ?? $r['memory'])->id;
                     if (!isset($seenIds[$key]) && !isset($localSeen[$key])) {
-                        $supplementResults[] = $r;
-                        $localSeen[$key]     = true;
+                        $directResults[] = $r;
+                        $localSeen[$key] = true;
                     }
                 }
             }
         }
 
-        // Separate tfidf_fallback records from primary into supplement
-        $embeddingFallback = [];
-        $cleanPrimary      = [];
-
-        foreach ($primaryResults as $r) {
-            if (($r['source'] ?? '') === 'tfidf_fallback') {
-                $embeddingFallback[] = $r;
-            } else {
-                $cleanPrimary[] = $r;
-            }
-        }
+        // Keyword matches of records without an embedding get their own section
+        $isFallback = fn (array $r): bool => $this->isKeywordFallback($r);
+        $isVector   = fn (array $r): bool => !$this->isKeywordFallback($r);
+        $fallback   = array_values(array_filter(array_merge($primaryResults, $directResults), $isFallback));
 
         // The embedding engine was asked for, results came back, but not from
         // embeddings: the provider failed (or no capability is configured).
@@ -841,7 +865,12 @@ class RagContextEnricher implements RagContextEnricherInterface
             && empty($primarySearch['temporal'])
             && !($primarySearch['embedding_used'] ?? false);
 
-        return [$cleanPrimary, array_merge($supplementResults, $embeddingFallback), $embeddingDown];
+        return [
+            array_values(array_filter($primaryResults, $isVector)),
+            array_values(array_filter($directResults, $isVector)),
+            $fallback,
+            $embeddingDown,
+        ];
     }
 
     // ── Query formulation ─────────────────────────────────────────────────────

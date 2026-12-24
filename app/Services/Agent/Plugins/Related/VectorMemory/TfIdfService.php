@@ -130,23 +130,28 @@ class TfIdfService implements TfIdfServiceInterface
 
             $similarity = $this->cosineSimilarity($queryVector, $docVector);
 
-            if ($boostRecent && $document->getCreatedAt() !== null) {
-                $daysSince  = $now->diffInDays($document->getCreatedAt());
-                $recency    = max(0.1, 1 - ($daysSince / 30));
-                $similarity *= $recency;
+            if ($similarity < $threshold) {
+                continue;
             }
 
-            if ($similarity >= $threshold) {
-                $similarities[] = [
-                    'document'   => $document,
-                    'similarity' => $similarity,
-                ];
+            // Freshness orders the matches, it does not hide old ones: the weight
+            // slides from 1.0 to 0.7 with a 30-day half-life, as in the other
+            // memory searches. Carbon 3: measure from the past, or it is negative.
+            $rank = $similarity;
+            if ($boostRecent && $document->getCreatedAt() !== null) {
+                $daysSince = max(0.0, $document->getCreatedAt()->diffInDays($now));
+                $rank     *= 0.7 + 0.3 * exp(-log(2) / 30 * $daysSince);
             }
+
+            $similarities[] = ['document' => $document, 'similarity' => $similarity, 'rank' => $rank];
         }
 
-        usort($similarities, fn ($a, $b) => $b['similarity'] <=> $a['similarity']);
+        usort($similarities, fn ($a, $b) => $b['rank'] <=> $a['rank']);
 
-        return array_slice($similarities, 0, $limit);
+        return array_map(
+            fn ($r) => ['document' => $r['document'], 'similarity' => $r['similarity']],
+            array_slice($similarities, 0, $limit)
+        );
     }
 
     /**

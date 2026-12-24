@@ -12,11 +12,11 @@ use App\Services\Agent\Enricher\Rag\Renderers\Concerns\FormatsPulseLabel;
  *
  * Memory items expect metadata:
  *   - 'document' or 'memory'  : the memory model (must implement getTextContent + getCreatedAt)
- *   - 'composite_score' (opt) : score from associative composite calculation
- *   - 'similarity'            : fallback score
+ *   - 'similarity'            : similarity to the query — the percentage shown
+ *   - 'linked' (opt)          : reached through another memory; shown instead of it
  *
- * Variants only differ in default label and whether they use composite_score —
- * concrete renderers configure these via constructor.
+ * Variants only differ in default label — concrete renderers configure it via
+ * constructor.
  *
  * Pulse coordinate labels (e.g. "day 89 pulse 605") are appended to the
  * date block when the section's render options enable show_pulse_date.
@@ -30,7 +30,6 @@ abstract class AbstractMemoryRenderer extends AbstractSectionRenderer
     public function __construct(
         protected readonly string                $sectionType,
         protected readonly string                $label,
-        protected readonly bool                  $useCompositeScore,
         protected readonly PulseServiceInterface $pulse,
     ) {
     }
@@ -81,11 +80,11 @@ abstract class AbstractMemoryRenderer extends AbstractSectionRenderer
 
         $created = \Carbon\Carbon::parse($createdIso);
 
-        $rawScore = $this->useCompositeScore
-            ? ($meta['composite_score'] ?? $item->getScore() ?? 0)
-            : ($item->getScore() ?? 0);
-
-        $score   = round($rawScore * 100, 1);
+        // What the agent sees is the plain similarity; the composite score only
+        // orders the list. A linked memory was not matched to the query at all.
+        $score = !empty($meta['linked'])
+            ? 'linked'
+            : round(($meta['similarity'] ?? $item->getScore() ?? 0) * 100, 1) . '%';
         $content = mb_substr($text, 0, $maxContentLimit);
         $dateStr = $created->format('Y-m-d');
 
@@ -96,6 +95,6 @@ abstract class AbstractMemoryRenderer extends AbstractSectionRenderer
         $pulseLabel = $this->formatPulseLabel($created, $options);
         $pulsePart  = $pulseLabel !== null ? ' | ' . $pulseLabel : '';
 
-        return sprintf('%d. [%s%s | %s%%] %s', $num, $dateStr, $pulsePart, $score, $content);
+        return sprintf('%d. [%s%s | %s] %s', $num, $dateStr, $pulsePart, $score, $content);
     }
 }

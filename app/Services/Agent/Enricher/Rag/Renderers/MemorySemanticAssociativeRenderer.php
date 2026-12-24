@@ -12,7 +12,6 @@ final class MemorySemanticAssociativeRenderer extends AbstractMemoryRenderer
         parent::__construct(
             sectionType:       RagSectionType::MemorySemanticAssociative->value,
             label:             '[SEMANTIC ASSOCIATIVE MEMORY]',
-            useCompositeScore: true,
             pulse:             $pulse,
         );
     }

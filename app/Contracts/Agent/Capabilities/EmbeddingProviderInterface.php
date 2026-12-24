@@ -53,4 +53,10 @@ interface EmbeddingProviderInterface extends CapabilityProviderInterface
      * measured on real data with `php artisan embedding:calibrate`.
      */
     public function getRelevanceFloor(): ?float;
+
+    /**
+     * Similarity above which two stored texts count as related (0–1), or null
+     * when not configured. Always higher than what two random notes score.
+     */
+    public function getLinkFloor(): ?float;
 }

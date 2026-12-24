@@ -26,6 +26,7 @@ class UpdatePresetPromptRequest extends FormRequest
             ],
             'context_mode'  => ['sometimes|nullable|string|in:none,normal,extended'],
             'content'       => ['sometimes', 'string', 'max:20000'],
+            'desk'          => ['nullable', 'string', 'max:20000'],
             'description'   => ['nullable', 'string', 'max:500'],
         ];
     }

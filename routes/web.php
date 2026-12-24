@@ -27,6 +27,7 @@ use App\Http\Controllers\Admin\SandboxBackendController;
 use App\Http\Controllers\Admin\SandboxController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\SkillController;
+use App\Http\Controllers\Admin\UsageController;
 use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Admin\VectorMemoryController;
 use App\Http\Controllers\Admin\WakeScheduleController;
@@ -402,6 +403,16 @@ Route::middleware('auth')->group(function () {
                 ->name('update')->where('schedule', '[0-9]+');
             Route::delete('/{schedule}', [WakeScheduleController::class, 'destroy'])
                 ->name('destroy')->where('schedule', '[0-9]+');
+        });
+
+        // Token usage, cost and model prices
+        Route::prefix('usage')->name('usage.')->group(function () {
+            Route::get('/', [UsageController::class, 'index'])->name('index');
+            Route::post('/prices', [UsageController::class, 'storePrice'])->name('prices.store');
+            Route::put('/prices/{price}', [UsageController::class, 'updatePrice'])
+                ->name('prices.update')->where('price', '[0-9]+');
+            Route::delete('/prices/{price}', [UsageController::class, 'destroyPrice'])
+                ->name('prices.destroy')->where('price', '[0-9]+');
         });
 
         // Person Memory Management routes

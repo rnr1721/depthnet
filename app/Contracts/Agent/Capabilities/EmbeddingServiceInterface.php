@@ -49,4 +49,10 @@ interface EmbeddingServiceInterface
      * raised to the capability's relevance floor when one is configured.
      */
     public function threshold(AiPreset $preset, float $default): float;
+
+    /**
+     * How similar two stored memories must be to count as linked in the
+     * associative walk: the capability's link floor, or the given default.
+     */
+    public function linkThreshold(AiPreset $preset, float $default): float;
 }

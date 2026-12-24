@@ -26,6 +26,7 @@ class PresetDetailResource extends PresetResource
                 'id'           => $p->id,
                 'code'         => $p->code,
                 'content'      => $p->content,
+                'desk'         => $p->desk,
                 'context_mode' => $p->context_mode,
                 'description'  => $p->description,
                 'is_active'    => $p->id === $this->active_prompt_id,

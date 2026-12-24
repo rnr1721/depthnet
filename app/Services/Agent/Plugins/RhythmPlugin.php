@@ -13,6 +13,7 @@ use App\Services\Agent\Plugins\DTO\PluginExecutionContext;
 use App\Services\Agent\Plugins\Traits\PluginConfigTrait;
 use App\Services\Agent\Plugins\Traits\PluginExecutionMetaTrait;
 use App\Services\Agent\Plugins\Traits\PluginMethodTrait;
+use App\Services\Agent\Usage\UsageSense;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -50,6 +51,11 @@ class RhythmPlugin implements CommandPluginInterface
 
     public const PLUGIN_NAME = 'rhythm';
 
+    /** How the agent perceives its own token use */
+    public const TOKENS_OFF     = 'off';
+    public const TOKENS_FEEL    = 'feel';
+    public const TOKENS_NUMBERS = 'numbers';
+
     private const WEATHER_CACHE_PREFIX = 'rhythm_weather_';
 
     public function __construct(
@@ -59,6 +65,7 @@ class RhythmPlugin implements CommandPluginInterface
         protected PluginMetadataServiceInterface         $pluginMetadata,
         protected SearchDateParserInterface              $dateParser,
         protected PulseServiceInterface                  $pulse,
+        protected UsageSense                             $usageSense,
     ) {
     }
 
@@ -92,6 +99,11 @@ class RhythmPlugin implements CommandPluginInterface
             $instructions[] = 'Cycle counter ("cycle N today") tracks how many times I have woken to think today.';
         }
 
+        $tokens = $this->tokenInstruction($config);
+        if ($tokens !== '') {
+            $instructions[] = $tokens;
+        }
+
         return $instructions;
     }
 
@@ -107,7 +119,8 @@ class RhythmPlugin implements CommandPluginInterface
             'name'        => 'rhythm',
             'description' => 'My own clock. Read-only temporal sense — date/time, position in day/week/year, cycle rhythm, weather, sunset.'
                 . ' The current snapshot is always already in the system prompt; use these commands when I need to look at a specific moment or measure distance between moments.'
-                . $pulseNote,
+                . $pulseNote
+                . rtrim(' ' . $this->tokenInstruction($config)),
             'parameters'  => [
                 'type'       => 'object',
                 'properties' => [
@@ -169,6 +182,20 @@ class RhythmPlugin implements CommandPluginInterface
                 'value'       => false,
                 'required'    => false,
             ],
+            'token_sense' => [
+                'type'        => 'select',
+                'label'       => 'Token use',
+                'description' => 'How the agent perceives the weight of its previous cycle. '
+                    . 'As a feeling: compared with its own usual cycle, no numbers. '
+                    . 'As numbers: tokens of the previous cycle and of today.',
+                'options'     => [
+                    self::TOKENS_OFF     => 'Do not show',
+                    self::TOKENS_FEEL    => 'As a feeling (lighter / heavier than usual)',
+                    self::TOKENS_NUMBERS => 'As numbers',
+                ],
+                'value'       => self::TOKENS_OFF,
+                'required'    => false,
+            ],
             'self_description' => [
                 'type'        => 'textarea',
                 'label'       => 'Temporal self-description',
@@ -224,6 +251,12 @@ class RhythmPlugin implements CommandPluginInterface
             }
         }
 
+        if (!in_array($config['token_sense'] ?? self::TOKENS_OFF, [
+            '', self::TOKENS_OFF, self::TOKENS_FEEL, self::TOKENS_NUMBERS,
+        ], true)) {
+            $errors['token_sense'] = 'Token use must be off, feel or numbers.';
+        }
+
         if (!empty($config['timezone'])) {
             try {
                 new \DateTimeZone($config['timezone']);
@@ -244,6 +277,7 @@ class RhythmPlugin implements CommandPluginInterface
             'latitude'              => '',
             'longitude'             => '',
             'pulse_enabled'         => false,
+            'token_sense'           => self::TOKENS_OFF,
             'self_description'      => '',
             'weather_cache_minutes' => 30,
             'timezone'              => '',
@@ -540,7 +574,82 @@ class RhythmPlugin implements CommandPluginInterface
             $output .= "\n" . implode(' · ', $line4Parts);
         }
 
+        // ── Line 5: weight of the previous cycle (live only, off by default) ─
+        if ($includeLive && ($weight = $this->tokenLine($context, $moment)) !== null) {
+            $output .= "\n" . $weight;
+        }
+
         return $output;
+    }
+
+    // -------------------------------------------------------------------------
+    // Token use — how heavy the previous cycle was
+    // -------------------------------------------------------------------------
+
+    private function tokenInstruction(array $config): string
+    {
+        $common = ' "context" is how much I was holding in mind, "answer" is how much I thought and wrote.'
+            . ' It is about the previous cycle: the current one is not over yet.';
+
+        return match ($config['token_sense'] ?? self::TOKENS_OFF) {
+            self::TOKENS_FEEL => 'The "last cycle" line is my sense of my own weight, compared with my usual cycles:'
+                . ' lighter, usual or heavier.' . $common,
+            self::TOKENS_NUMBERS => 'The "last cycle" line is my token use.' . $common,
+            default => '',
+        };
+    }
+
+    private function tokenLine(PluginExecutionContext $context, Carbon $moment): ?string
+    {
+        $mode = $context->get('token_sense', self::TOKENS_OFF);
+        if (!in_array($mode, [self::TOKENS_FEEL, self::TOKENS_NUMBERS], true)) {
+            return null;
+        }
+
+        try {
+            $presetId = $context->preset->getId();
+            $last     = $this->usageSense->lastCycle($presetId);
+            if ($last === null) {
+                return null;
+            }
+
+            if ($mode === self::TOKENS_NUMBERS) {
+                $today = $this->usageSense->since($presetId, $moment->copy()->startOfDay());
+
+                return sprintf(
+                    'last cycle: context %s · answer %s tokens · today %s in, %s out',
+                    $this->formatTokens($last['input']),
+                    $this->formatTokens($last['output']),
+                    $this->formatTokens($today['input']),
+                    $this->formatTokens($today['output']),
+                );
+            }
+
+            if ($last['input_feel'] === null) {
+                return 'last cycle: I have not lived enough cycles yet to know my usual weight';
+            }
+
+            return 'last cycle: context ' . $this->feelToText($last['input_feel'])
+                . ' · answer ' . $this->feelToText($last['output_feel']);
+        } catch (\Throwable $e) {
+            $this->logger->warning('RhythmPlugin: token use unavailable', ['error' => $e->getMessage()]);
+            return null;
+        }
+    }
+
+    private function feelToText(string $feel): string
+    {
+        return $feel === UsageSense::USUAL ? 'as usual' : $feel . ' than usual';
+    }
+
+    private function formatTokens(int $tokens): string
+    {
+        return match (true) {
+            $tokens >= 999_500 => round($tokens / 1_000_000, 1) . 'M',
+            $tokens >= 10_000  => round($tokens / 1000) . 'k',
+            $tokens >= 1000    => round($tokens / 1000, 1) . 'k',
+            default            => (string) $tokens,
+        };
     }
 
     // -------------------------------------------------------------------------

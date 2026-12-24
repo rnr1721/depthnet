@@ -119,7 +119,7 @@ class HomeFormatterTest extends TestCase
     public function test_settled_and_still_changing(): void
     {
         $this->assertSame('Settled after 3.5s.', $this->f->settle(new SettleResult(null, true, true, 3.5)));
-        $this->assertSame('No motion seen in 2.6s (already there, or at its limit).', $this->f->settle(new SettleResult(null, true, false, 2.6)));
+        $this->assertSame('No motion seen in 2.6s: already there, at its limit, or the picture lags. Look again before turning again.', $this->f->settle(new SettleResult(null, true, false, 2.6)));
         $this->assertStringContainsString('Still changing after 15s', $this->f->settle(new SettleResult(null, false, true, 15.0)));
     }
 

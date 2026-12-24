@@ -260,7 +260,7 @@ class HomeServiceTest extends TestCase
         $this->assertSame('the door', $cam->ref->covers);
         $this->assertSame(['door', 'window'], $cam->ptz->presets);
         $this->assertSame(120, $cam->ptz->pan);
-        $this->assertEqualsWithDelta(30.0, $cam->ptz->ageMinutes, 0.01);
+        $this->assertEqualsWithDelta(30.0, $cam->ptz->panAge, 0.01);
     }
 
     public function test_position_age_is_the_last_report_not_the_last_change(): void
@@ -270,7 +270,32 @@ class HomeServiceTest extends TestCase
         $this->hub->set('sensor.hall_ptz_pan_position', '3137', [],
             changed: '2026-12-11T11:00:00+00:00', reported: '2026-12-12T09:56:00+00:00', updated: '2026-12-11T11:00:00+00:00');
 
-        $this->assertEqualsWithDelta(4.0, $this->service()->cameras($this->preset)->cameras[0]->ptz->ageMinutes, 0.01);
+        $this->assertEqualsWithDelta(4.0, $this->service()->cameras($this->preset)->cameras[0]->ptz->panAge, 0.01);
+    }
+
+    public function test_a_stuck_tilt_does_not_hide_a_fresh_pan(): void
+    {
+        $this->ptz();
+        $this->hub->set('sensor.hall_ptz_pan_position', '5183', [], reported: '2026-12-12T09:59:00+00:00');
+        $this->hub->set('sensor.hall_ptz_tilt_position', '750', [], reported: '2026-12-10T02:00:00+00:00');
+
+        $ptz = $this->service()->cameras($this->preset)->cameras[0]->ptz;
+
+        $this->assertEqualsWithDelta(1.0, $ptz->panAge, 0.01);
+        $this->assertEqualsWithDelta(56 * 60, $ptz->tiltAge, 0.01);
+    }
+
+    public function test_a_lagging_picture_belongs_to_the_turn_that_caused_it(): void
+    {
+        $this->ptz();
+        // The old view keeps coming for about four seconds after the stop.
+        $this->hub->frames = [...array_fill(0, 14, 'view:100'), 'view:60'];
+
+        $r = $this->service()->turn($this->preset, 'hall', 'right 3');
+
+        $this->assertTrue($r->settle->moved);
+        $this->assertTrue($r->settle->settled);
+        $this->assertSame('view:60', $r->frame()->bytes);
     }
 
     public function test_cameras_without_ptz_entities_cannot_turn(): void

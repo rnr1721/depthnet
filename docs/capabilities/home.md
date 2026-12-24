@@ -17,7 +17,7 @@ The Home capability connects a preset to a smart-home hub — Home Assistant tod
 | **Sensors** | `alias=entity`, one per line. A binary sensor with no device class: add `\| closed/open`. |
 | **Batteries** | `alias=battery sensor` — not listed as sensors, only raised when low |
 | Thresholds | Silent after (hours), low battery (%), open too long (hours) |
-| PTZ | Allow turning, longest move, wait for a preset move, snapshot after turning |
+| PTZ | Allow turning, longest move, longest wait after a move, wait for motion to show (raise it for cameras whose picture lags), snapshot after turning |
 
 The agent sees only aliases. Entity ids, the address and the token stay here.
 

@@ -30,6 +30,7 @@ final class HomeSettings
         public readonly array $wakeOn = self::DEFAULT_WAKE_ON,
         public readonly ?array $quietHours = null,
         public readonly bool $motionEvents = false,
+        public readonly float $motionWaitSeconds = 6.0,
     ) {
     }
 
@@ -93,6 +94,7 @@ final class HomeSettings
                 : self::DEFAULT_WAKE_ON,
             quietHours:        self::parseQuietHours((string) ($config['quiet_hours'] ?? '')),
             motionEvents:      (bool) ($config['motion_events'] ?? false),
+            motionWaitSeconds: $num('motion_wait_seconds', 6, 2, 30),
         );
     }
 

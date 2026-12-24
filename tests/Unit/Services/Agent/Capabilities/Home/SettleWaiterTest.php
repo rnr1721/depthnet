@@ -31,7 +31,15 @@ class SettleWaiterTest extends TestCase
         $this->assertTrue($r->settled);
         $this->assertFalse($r->moved);
         $this->assertGreaterThanOrEqual(SettleWaiter::GRACE, $r->elapsed);
-        $this->assertLessThan(4.0, $r->elapsed, 'does not wait the full 15s for a camera that is already there');
+        $this->assertLessThan(8.0, $r->elapsed, 'does not wait the full 15s for a camera that is already there');
+    }
+
+    public function test_a_repeated_frame_mid_move_is_not_the_end(): void
+    {
+        $r = $this->wait(['view:40', 'view:40', 'view:40', 'view:90'], start: 'view:0', max: 15);
+
+        $this->assertTrue($r->settled);
+        $this->assertSame('view:90', $r->frame->bytes);
     }
 
     public function test_keeps_moving_until_the_limit(): void

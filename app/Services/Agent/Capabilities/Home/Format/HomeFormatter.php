@@ -403,7 +403,7 @@ class HomeFormatter
         if ($s->settled) {
             return $s->moved
                 ? sprintf('Settled after %.1fs.', $s->elapsed)
-                : sprintf('No motion seen in %.1fs (already there, or at its limit).', $s->elapsed);
+                : sprintf('No motion seen in %.1fs: already there, at its limit, or the picture lags. Look again before turning again.', $s->elapsed);
         }
 
         // Not "still changing": with nothing to compare, moving and still look the same.
@@ -428,7 +428,7 @@ class HomeFormatter
         }
 
         $verdict = match (true) {
-            $f->diff < FrameCheck::SAME   => 'view unchanged — the camera did not move (or it is at its limit)',
+            $f->diff < FrameCheck::SAME   => 'view unchanged so far',
             $f->diff >= FrameCheck::MOVED => 'view changed — the camera moved',
             default                       => 'view changed slightly — a small move, or lighting/noise; look to judge',
         };
@@ -448,15 +448,28 @@ class HomeFormatter
 
         return 'Position sensor: pan ' . ($before->pan ?? '?') . ' → ' . ($after->pan ?? '?')
             . ', tilt ' . ($before->tilt ?? '?') . ' → ' . ($after->tilt ?? '?')
-            . ' (' . ($after->ageMinutes === null ? 'age unknown' : 'reading ' . $this->hours($after->ageMinutes / 60) . ' old')
+            . ' (' . $this->positionAge($after)
             . ' — HA polls it every few minutes, so it may not reflect this move yet).';
     }
 
     public function position(PtzState $p): string
     {
-        $age = $p->ageMinutes === null ? 'age unknown' : $this->hours($p->ageMinutes / 60) . ' old';
+        return 'pan ' . ($p->pan ?? '?') . ', tilt ' . ($p->tilt ?? '?') . ' (' . $this->positionAge($p) . ')';
+    }
 
-        return 'pan ' . ($p->pan ?? '?') . ', tilt ' . ($p->tilt ?? '?') . " ({$age})";
+    /** One age when both axes share it, otherwise one each. */
+    protected function positionAge(PtzState $p): string
+    {
+        $ages = [];
+        foreach (['pan' => [$p->pan, $p->panAge], 'tilt' => [$p->tilt, $p->tiltAge]] as $axis => [$value, $minutes]) {
+            if ($value !== null) {
+                $ages[$axis] = $minutes === null ? 'age unknown' : $this->hours($minutes / 60) . ' old';
+            }
+        }
+
+        return count(array_unique($ages)) === 1
+            ? (string) reset($ages)
+            : implode(', ', array_map(fn ($axis, $age) => "{$axis} {$age}", array_keys($ages), $ages));
     }
 
     // ── Events ───────────────────────────────────────────────────────────────

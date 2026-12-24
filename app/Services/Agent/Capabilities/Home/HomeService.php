@@ -45,7 +45,6 @@ class HomeService implements HomeServiceInterface
     public const MAX_HISTORY_ALIASES = 5;
     public const MAX_HISTORY_HOURS   = 240;   // HA's default purge_keep_days = 10
     public const MIN_HISTORY_HOURS   = 1;
-    public const NUDGE_SETTLE        = 4.0;   // a nudge is already stopped; wait at most this
     public const STOP_RETRY_DELAY    = 0.2;
 
     /** @var list<AlertDetectorInterface> */
@@ -291,7 +290,6 @@ class HomeService implements HomeServiceInterface
         $before  = $this->ptzState($ref, $states);
         $matched = null;
         $warning = null;
-        $maxWait = self::NUDGE_SETTLE;
 
         if ($command->kind === TurnCommand::PRESET) {
             $presets = $before?->presets ?? [];
@@ -319,15 +317,14 @@ class HomeService implements HomeServiceInterface
 
             case TurnCommand::HOME:
                 $home->callService('button', 'press', ['entity_id' => $controls->home]);
-                $maxWait = $settings->maxSettleSeconds;
                 break;
 
             default:
                 $home->callService('select', 'select_option', ['entity_id' => $controls->presetSelect, 'option' => $matched]);
-                $maxWait = $settings->maxSettleSeconds;
         }
 
-        $settle = $this->settler->wait($home, $ref->entityId, $frameBefore, min(30.0, max(1.0, $maxWait)));
+        $settle = $this->settler->wait($home, $ref->entityId, $frameBefore,
+            $settings->maxSettleSeconds, $settings->motionWaitSeconds);
 
         try {
             $after = $this->ptzState($ref, $home->states());
@@ -418,21 +415,20 @@ class HomeService implements HomeServiceInterface
         $pan  = $c->pan !== null ? ($states[$c->pan] ?? null) : null;
         $tilt = $c->tilt !== null ? ($states[$c->tilt] ?? null) : null;
         $now  = $this->now()->getTimestamp();
-        $ages = [];
         // Age of the last REPORT, not of the last change: last_updated moves only
         // when the value changes, so a camera that has not turned for a day
-        // looked "23h old" while HA polled it every few minutes.
-        foreach ([$pan, $tilt] as $s) {
-            if ($s?->numeric() !== null && $s->lastSeen() !== null) {
-                $ages[] = max(0, $now - $s->lastSeen()->getTimestamp()) / 60;
-            }
-        }
+        // looked "23h old" while HA polled it every few minutes. Each axis has
+        // its own: HA may refresh pan and leave tilt alone for days.
+        $age  = fn (?EntityState $s): ?float => $s?->numeric() !== null && $s->lastSeen() !== null
+            ? max(0, $now - $s->lastSeen()->getTimestamp()) / 60
+            : null;
 
         return new PtzState(
             presets:    $presets,
             pan:        $pan?->numeric() !== null ? (int) round($pan->numeric()) : null,
             tilt:       $tilt?->numeric() !== null ? (int) round($tilt->numeric()) : null,
-            ageMinutes: $ages ? max($ages) : null,
+            panAge:     $age($pan),
+            tiltAge:    $age($tilt),
             hasHome:    $c->home !== null && isset($states[$c->home]),
         );
     }

@@ -472,7 +472,8 @@ class HomePlugin implements CommandPluginInterface
             $content .= ' turn: "camera | direction seconds" with direction left/right/up/down and '
                 . "seconds 0.2–{$max} (e.g. \"livingroom | left 0.5\"; short moves, look, repeat), "
                 . '"camera | home" for the home position, or "camera | <saved position>" (names from list). '
-                . 'Reports pan/tilt before and after; a snapshot is taken after turning.';
+                . 'Reports pan/tilt before and after; a snapshot is taken after turning. '
+                . 'The picture can lag: after "No motion seen" look again before turning again.';
         }
 
         return [

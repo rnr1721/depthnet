@@ -84,8 +84,17 @@ trait ProvidesHomeFields
             ],
             'max_settle_seconds' => [
                 'type'        => 'number',
-                'label'       => 'Wait for a preset move (seconds)',
-                'description' => 'After going to a saved position, wait until the picture stops changing, but no longer than this.',
+                'label'       => 'Longest wait after a move (seconds)',
+                'description' => 'After any turn, wait until the picture stops changing, but no longer than this.',
+                'min'         => 2,
+                'max'         => 30,
+                'required'    => false,
+            ],
+            'motion_wait_seconds' => [
+                'type'        => 'number',
+                'label'       => 'Wait for motion to show (seconds)',
+                'description' => 'How long the picture may stay the same before the camera is taken to be standing still. '
+                    . 'Raise it if a turn says "No motion seen" and the next picture is different after all.',
                 'min'         => 2,
                 'max'         => 30,
                 'required'    => false,
@@ -145,6 +154,7 @@ trait ProvidesHomeFields
             'allow_turn'          => true,
             'max_turn_seconds'    => 3,
             'max_settle_seconds'  => 15,
+            'motion_wait_seconds' => 6,
             'snapshot_after_turn' => true,
             'events_mode'         => HomeSettings::EVENTS_WAKE,
             'wake_on'             => implode(', ', HomeSettings::DEFAULT_WAKE_ON),

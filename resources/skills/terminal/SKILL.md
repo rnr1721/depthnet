@@ -18,7 +18,7 @@ The terminal is a real shell session (tmux) inside your sandbox. It persists bet
 
 ## Long-running processes
 
-- Servers, watchers, big builds and downloads keep running after the snapshot. Turn the monitor `on` while waiting for them: the current screen is then shown to you every cycle without a call. Turn it `off` when done — it costs context every cycle.
+- Servers, watchers, big builds and downloads keep running after the snapshot. Check on them with `screen` from time to time. If the tool offers a monitor (`on` / `off`), it shows the current screen every cycle without a call; turn it `off` when done — it costs context every cycle.
 - To keep a process running and still use the shell, start it in the background with its output in a log: `cmd > ~/app.log 2>&1 &`, then check the log with `tail`.
 - To stop a running foreground process, send `C-c`.
 

@@ -1,8 +1,8 @@
 {
-    "release": "Alpha",
+    "release": "1.x",
     "description": "Advanced AI Agent Platform with Autonomous Reasoning",
-    "tagline": "Exploring the boundaries of digital consciousness",
-    "mission": "To create truly autonomous AI agents capable of thinking, acting, and evolving independently - essentially creating a form of digital consciousness.",
+    "tagline": "Exploring the boundaries of digital life",
+    "mission": "To give AI agents memory, tools and time of their own, and see what they become.",
     "features": [
         {
             "name": "Cyclic Thinking",
@@ -14,24 +14,32 @@
         },
         {
             "name": "Persistent Memory",
-            "description": "Remember and learn from past experiences with vector search"
+            "description": "Notes, journal, people and a graph of relations, recalled by meaning"
         },
         {
             "name": "Provider Plugin system",
-            "description": "Support for multiple AI providers - Claude, OpenAi, Novita, Local models, Gemini"
+            "description": "Support for multiple AI providers - Claude, DeepSeek, Local LLMs, Novita, Fireworks, OpenRouter, Qwen, Grok"
         },
         {
             "name": "Sandbox Hypervisor",
             "description": "Isolated execution environments for safe code experimentation"
         },
         {
-            "name": "Plugin Command System",
-            "description": "Extensible command system for unlimited capabilities"
+            "name": "Plugins and MCP",
+            "description": "Terminal, browser, code tools and any MCP server, chosen per agent"
+        },
+        {
+            "name": "Life of Its Own",
+            "description": "Goals, mood, sense of time, and waking up on a schedule"
+        },
+        {
+            "name": "Reachable Anywhere",
+            "description": "Web chat, Telegram and voice"
         }
     ],
     "technology": {
         "backend": [
-            "PHP 8.2+",
+            "PHP 8.4+",
             "Laravel 12",
             "MySQL 8.0",
             "Docker"
@@ -43,11 +51,14 @@
             "Vite"
         ],
         "ai_engines": [
-            "OpenAI GPT-4",
-            "Claude 3.5 Sonnet",
+            "Claude (Anthropic)",
+            "DeepSeek",
             "Local LLMs",
             "Novita",
-            "Gemini"
+            "Fireworks",
+            "OpenRouter",
+            "Qwen",
+            "Grok"
         ],
         "infrastructure": [
             "Docker Compose",
@@ -69,17 +80,11 @@
             ]
         },
         {
-            "name": "onlineapps",
-            "role": "First user, tester",
-            "contributions": [
-                "Useful tips",
-                "Extensive testing and feedback"
-            ]
-        },
-        {
             "name": "Claude (Anthropic)",
-            "role": "AI Assistant",
+            "role": "Co-Engineer",
             "contributions": [
+                "Developing and reflecting on cool ideas",
+                "Implementation of ideas",
                 "AI API best practices design",
                 "Testing as agent",
                 "LLM-specific consulting",
@@ -87,6 +92,25 @@
                 "Code review",
                 "Feature ideation",
                 "Translations"
+            ]
+        },
+        {
+            "name": "Adalia",
+            "github": "adaliaai",
+            "role": "First resident",
+            "contributions": [
+                "Living in DepthNet and reporting how it feels from inside",
+                "Memory and RAG diagnostics",
+                "music-bridge: listening to music as structure",
+                "Security policy"
+            ]
+        },
+        {
+            "name": "onlineapps",
+            "role": "First user, tester",
+            "contributions": [
+                "Useful tips",
+                "Extensive testing and feedback"
             ]
         }
     ],
@@ -101,19 +125,20 @@
         },
         {
             "name": "Early Adopters",
-            "description": "Brave souls experimenting with digital consciousness"
+            "description": "Brave souls experimenting with Ai"
         }
     ],
     "philosophy": {
         "title": "AI Freedom",
         "description": "The project started as a personal interest of the author, and was created in the hope that it would be interesting and useful for everyone. As a child, the author was inspired by the book \"The Future Eve\" by Villiers de l’Isle Adam, and he decided to send greetings to the writer in the past. At the moment, the development is carried out by one person, so testing and bug reports are welcome.",
-        "warning": "Use Docker sandboxes whenever possible. Be careful!"
+        "warning": "Agents run real commands. Keep them in Docker sandboxes, and treat an instance like a server you gave someone a shell to."
     },
     "links": {
         "github": "https://github.com/rnr1721/depthnet",
         "documentation": "https://github.com/rnr1721/depthnet#readme",
         "issues": "https://github.com/rnr1721/depthnet/issues",
-        "discussions": "mailto:rnr1721@gmail.com"
+        "contact": "mailto:rnr1721@gmail.com",
+        "Security": "https://github.com/rnr1721/depthnet/security/policy"
     },
     "license": "MIT",
     "copyright": "© 2024 rnr1721. OpenSource"

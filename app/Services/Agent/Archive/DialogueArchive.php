@@ -17,6 +17,7 @@ use Carbon\CarbonInterface;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
 
 /**
  * From a memory back to the conversation it came from.
@@ -60,6 +61,12 @@ class DialogueArchive
 
     /** Rows looked through for one side; most skipped rows are "Continue" nudges. */
     private const SCAN = 300;
+
+    /** Messages loaded with their text at a time. */
+    private const LOAD = 20;
+
+    /** A cycle has a few messages; a broken link must not bring in thousands. */
+    private const PLACE = 40;
 
     private ?ToolCallParserInterface $toolCallParser = null;
 
@@ -112,7 +119,7 @@ class DialogueArchive
             return $this->byTime($preset, $record, $name, $before, $after);
         }
 
-        $cycle = $this->messages($preset)->where('cycle_id', $record->cycle_id)->orderBy('id')->get(['id', 'content', 'metadata']);
+        $cycle = $this->load($this->messages($preset)->where('cycle_id', $record->cycle_id)->orderBy('id')->pluck('id'));
 
         if ($cycle->isEmpty()) {
             $elsewhere = $this->messageModel->newQuery()->where('cycle_id', $record->cycle_id)->exists();
@@ -201,9 +208,15 @@ class DialogueArchive
     /** @return array{0: ?Message, 1: ?Message} the last message up to the moment, the first after it */
     private function neighbours(AiPreset $preset, CarbonInterface $moment): array
     {
+        $last = $this->messages($preset)->where('created_at', '<=', $moment)->max('created_at');
+        $next = $this->messages($preset)->where('created_at', '>', $moment)->min('created_at');
+
+        $lastId = $last === null ? null : $this->messages($preset)->where('created_at', $last)->max('id');
+        $nextId = $next === null ? null : $this->messages($preset)->where('created_at', $next)->min('id');
+
         return [
-            $this->messages($preset)->where('created_at', '<=', $moment)->orderByDesc('created_at')->orderByDesc('id')->first(),
-            $this->messages($preset)->where('created_at', '>', $moment)->orderBy('created_at')->orderBy('id')->first(),
+            $lastId === null ? null : $this->load([$lastId])->first(),
+            $nextId === null ? null : $this->load([$nextId])->first(),
         ];
     }
 
@@ -243,11 +256,13 @@ class DialogueArchive
             ])
             ->orderBy('id')
             ->limit(self::SCAN)
-            ->cursor();
+            ->pluck('id');
 
-        foreach ($candidates as $message) {
-            if (str_contains($this->squash($this->text($message)), $words)) {
-                return $message->id;
+        foreach ($candidates->chunk(self::LOAD) as $ids) {
+            foreach ($this->load($ids) as $message) {
+                if (str_contains($this->squash($this->text($message)), $words)) {
+                    return $message->id;
+                }
             }
         }
 
@@ -284,8 +299,8 @@ class DialogueArchive
     private function render(AiPreset $preset, int $from, int $to, int $before, int $after, string $title): string
     {
         $place = $from === $to && $before + $after > 0
-            ? $this->messages($preset)->where('id', $from)->get()->all()
-            : $this->messages($preset)->whereBetween('id', [$from, $to])->orderBy('id')->limit(self::SCAN)->get()->all();
+            ? $this->load([$from])->all()
+            : $this->load($this->messages($preset)->whereBetween('id', [$from, $to])->orderBy('id')->limit(self::PLACE)->pluck('id'))->all();
 
         $earlier = $this->collect($this->messages($preset)->where('id', '<', $from)->orderByDesc('id'), $before);
         $later   = $this->collect($this->messages($preset)->where('id', '>', $to)->orderBy('id'), $after);
@@ -324,13 +339,15 @@ class DialogueArchive
         }
 
         $found = [];
-        foreach ($query->limit(self::SCAN)->cursor() as $row) {
-            if ($this->text($row) === '') {
-                continue;
-            }
-            $found[] = $row;
-            if (count($found) === $count) {
-                break;
+        foreach ($query->limit(self::SCAN)->pluck('id')->chunk(self::LOAD) as $ids) {
+            foreach ($this->load($ids) as $row) {
+                if ($this->text($row) === '') {
+                    continue;
+                }
+                $found[] = $row;
+                if (count($found) === $count) {
+                    return $found;
+                }
             }
         }
 
@@ -414,11 +431,30 @@ class DialogueArchive
 
     // ── Small things ─────────────────────────────────────────────────────────
 
+    /** For choosing messages: ids and dates only, see load(). */
     private function messages(AiPreset $preset): Builder
     {
-        return $this->messageModel->newQuery()
-            ->select(['id', 'preset_id', 'from_user_id', 'role', 'content', 'metadata', 'cycle_id', 'created_at'])
-            ->where('preset_id', $preset->getId());
+        return $this->messageModel->newQuery()->where('preset_id', $preset->getId());
+    }
+
+    /**
+     * The messages themselves, in the order of the ids given.
+     *
+     * Always by id and never sorted by the database: MySQL sorts rows together with
+     * their text, and a few large messages overflow its sort buffer (error 1038).
+     *
+     * @param  iterable<int> $ids
+     * @return Collection<int, Message>
+     */
+    private function load(iterable $ids): Collection
+    {
+        $ids  = collect($ids)->map(fn ($id) => (int) $id)->values();
+        $rows = $this->messageModel->newQuery()
+            ->whereIn('id', $ids)
+            ->get(['id', 'preset_id', 'from_user_id', 'role', 'content', 'metadata', 'cycle_id', 'created_at'])
+            ->keyBy('id');
+
+        return $ids->map(fn (int $id) => $rows->get($id))->filter()->values();
     }
 
     private function moment(Model $record): ?CarbonInterface

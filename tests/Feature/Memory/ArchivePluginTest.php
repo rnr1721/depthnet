@@ -242,6 +242,30 @@ class ArchivePluginTest extends TestCase
         $this->assertLessThan(20000, mb_strlen($this->archive("message:{$ids[20]} | 20")));
     }
 
+    /** MySQL sorts rows with their text: a few large messages, and it is error 1038. */
+    public function test_the_database_is_never_asked_to_sort_texts(): void
+    {
+        foreach (range(1, 60) as $i) {
+            $id = $this->message($i % 2 ? 'user' : 'assistant', "m{$i}", "C{$i}", sprintf("2026-09-20 14:%02d", $i - 1));
+        }
+
+        $sorted = [];
+        DB::listen(function ($query) use (&$sorted) {
+            if (str_contains($query->sql, 'from "messages"') && str_contains($query->sql, 'order by')) {
+                $sorted[] = $query->sql;
+            }
+        });
+
+        foreach (["message:{$id}", 'time:2026-09-20 14:30', 'time:2026-09-20', 'note:' . $this->note('C20'), 'note:' . $this->note(null, '2026-09-20 14:20')] as $target) {
+            $this->assertStringContainsString('>>>', $this->archive($target), $target);
+        }
+
+        $this->assertNotEmpty($sorted);
+        foreach ($sorted as $sql) {
+            $this->assertDoesNotMatchRegularExpression('/select (\\*|.*"(content|metadata)")/', $sql);
+        }
+    }
+
     public function test_disabled(): void
     {
         $this->assertStringStartsWith('Error:', app(ArchivePlugin::class)->execute('note:1', new PluginExecutionContext($this->preset, [], false)));

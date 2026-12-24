@@ -23,6 +23,9 @@ use Illuminate\Database\Eloquent\Collection;
  */
 class ChatService implements ChatServiceInterface
 {
+    /** Messages read at a time while exporting. */
+    private const EXPORT_CHUNK = 200;
+
     public function __construct(
         protected OptionsServiceInterface $optionsService,
         protected AgentActionsInterface $agentActions,
@@ -39,18 +42,19 @@ class ChatService implements ChatServiceInterface
     /**
      * @inheritDoc
      */
-    public function getAllMessages(int $presetId, ?int $limit = null): Collection
+    public function streamAllMessages(int $presetId): array
     {
-        $query = $this->messageModel
-            ->forPreset($presetId)
-            ->orderBy('created_at', 'asc')
-            ->orderBy('id', 'asc');
+        // Messages written while the export runs are left for the next one, so
+        // that the total in the file is true.
+        $lastId = (int) $this->messageModel->forPreset($presetId)->max('id');
+        $query  = $this->messageModel->forPreset($presetId)->where('id', '<=', $lastId);
 
-        if ($limit !== null) {
-            $query->limit($limit);
-        }
-
-        return $query->get();
+        return [
+            'total'    => (clone $query)->count(),
+            'messages' => $query
+                ->select(['id', 'role', 'content', 'from_user_id', 'is_visible_to_user', 'metadata', 'created_at'])
+                ->lazyById(self::EXPORT_CHUNK),
+        ];
     }
 
     /**

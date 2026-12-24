@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Contracts\Agent\Plugins\TfIdfDocumentInterface;
+use App\Models\Concerns\RemembersCycle;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -23,6 +24,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class VectorMemory extends Model implements TfIdfDocumentInterface
 {
     use HasFactory;
+    use RemembersCycle;
 
     /**
      * Default domain assigned when none is specified.

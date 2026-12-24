@@ -5,7 +5,7 @@ namespace App\Services\Chat;
 use App\Contracts\Chat\ChatExporterServiceInterface;
 use App\Contracts\Chat\ChatExporterRegistryInterface;
 use App\Contracts\Chat\ChatServiceInterface;
-use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ChatExporterService implements ChatExporterServiceInterface
 {
@@ -18,17 +18,21 @@ class ChatExporterService implements ChatExporterServiceInterface
     /**
      * @inheritDoc
      */
-    public function export(string $format, int $presetId, array $options = []): Response
+    public function export(string $format, int $presetId, array $options = []): StreamedResponse
     {
         $exporter = $this->exporterRegistry->get($format);
-        $messages = $this->chatService->getAllMessages($presetId);
+        ['total' => $total, 'messages' => $messages] = $this->chatService->streamAllMessages($presetId);
 
-        $content = $exporter->export($messages, $options);
         $filename = 'chat_export_preset_' . $presetId . '_' . date('Y-m-d_H-i-s') . '.' . $exporter->getExtension();
 
-        return response($content)
-            ->header('Content-Type', $exporter->getMimeType())
-            ->header('Content-Disposition', 'attachment; filename="' . $filename . '"');
+        return response()->stream(function () use ($exporter, $messages, $total, $options) {
+            foreach ($exporter->export($messages, $total, $options) as $part) {
+                echo $part;
+            }
+        }, 200, [
+            'Content-Type'        => $exporter->getMimeType(),
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+        ]);
     }
 
     /**

@@ -33,11 +33,15 @@ interface ChatExporterInterface
     public function getMimeType(): string;
 
     /**
-     * Export chat messages to specific format
+     * Turn messages into the file, piece by piece.
      *
-     * @param \Illuminate\Database\Eloquent\Collection $messages
+     * Yield as you go and keep nothing: a history can be larger than the memory
+     * limit.
+     *
+     * @param iterable<\App\Models\Message> $messages
+     * @param int $total how many there will be
      * @param array $options
-     * @return string
+     * @return iterable<string> consecutive parts of the file
      */
-    public function export($messages, array $options = []): string;
+    public function export(iterable $messages, int $total, array $options = []): iterable;
 }

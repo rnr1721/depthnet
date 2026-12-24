@@ -5,8 +5,6 @@ namespace App\Services\Agent\VectorMemory;
 use App\Contracts\Agent\VectorMemory\VectorMemoryExporterInterface;
 use App\Models\AiPreset;
 use App\Models\VectorMemory;
-use Illuminate\Support\Collection;
-use Psr\Log\LoggerInterface;
 
 /**
  * Service for exporting vector memories as JSON downloads.
@@ -26,61 +24,75 @@ class VectorMemoryExporter implements VectorMemoryExporterInterface
      */
     private const EXPORT_VERSION = 3;
 
-    public function __construct(
-        protected LoggerInterface $logger
-    ) {
-    }
-
     /**
      * @inheritDoc
      */
-    public function export(AiPreset $preset, Collection $memories): array
+    public function export(AiPreset $preset, iterable $memories, int $total): array
     {
-        try {
-            $exportData = [
-                'preset' => [
-                    'id'   => $preset->id,
-                    'name' => $preset->name,
-                ],
-                'export_date'     => now()->toISOString(),
-                'export_version'  => self::EXPORT_VERSION,
-                'total_memories'  => $memories->count(),
-                'memories'        => $memories->map(function ($memory) {
-                    return [
-                        'id'               => $memory->id,
-                        'domain'           => $memory->domain ?? VectorMemory::DEFAULT_DOMAIN,
-                        'content'          => $memory->content,
-                        'keywords'         => $memory->keywords,
-                        'importance'       => $memory->importance,
-                        'access_count'     => $memory->access_count ?? 0,
-                        'last_accessed_at' => $memory->last_accessed_at?->toISOString(),
-                        'vector_size'      => count($memory->tfidf_vector ?? []),
-                        'created_at'       => $memory->created_at->toISOString(),
-                        'updated_at'       => $memory->updated_at->toISOString(),
-                    ];
-                })->toArray()
-            ];
+        $filename = $this->generateFilename($preset);
 
-            $filename    = $this->generateFilename($preset);
-            $jsonContent = json_encode($exportData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        return [
+            'success'  => true,
+            'stream'   => function () use ($preset, $memories, $total): void {
+                foreach ($this->parts($preset, $memories, $total) as $part) {
+                    echo $part;
+                }
+            },
+            'filename' => $filename,
+            'headers'  => [
+                'Content-Type'        => 'application/json',
+                'Content-Disposition' => "attachment; filename=\"{$filename}\""
+            ]
+        ];
+    }
 
-            return [
-                'success'  => true,
-                'content'  => $jsonContent,
-                'filename' => $filename,
-                'headers'  => [
-                    'Content-Type'        => 'application/json',
-                    'Content-Disposition' => "attachment; filename=\"{$filename}\""
-                ]
-            ];
+    /**
+     * The envelope is written by hand around the memories, so that they never
+     * have to be in memory together.
+     *
+     * @param  iterable<VectorMemory> $memories
+     * @return iterable<string>
+     */
+    private function parts(AiPreset $preset, iterable $memories, int $total): iterable
+    {
+        yield "{\n"
+            . '    "preset": ' . $this->encode(['id' => $preset->id, 'name' => $preset->name], 1) . ",\n"
+            . '    "export_date": ' . $this->encode(now()->toISOString()) . ",\n"
+            . '    "export_version": ' . self::EXPORT_VERSION . ",\n"
+            . '    "total_memories": ' . $total . ",\n"
+            . '    "memories": [';
 
-        } catch (\Throwable $e) {
-            $this->logger->error("VectorMemoryExporter::export error: " . $e->getMessage());
-            return [
-                'success' => false,
-                'message' => "Export failed: " . $e->getMessage()
-            ];
+        $separator = "\n";
+
+        foreach ($memories as $memory) {
+            yield $separator . '        ' . $this->encode([
+                'id'               => $memory->id,
+                'domain'           => $memory->domain ?? VectorMemory::DEFAULT_DOMAIN,
+                'content'          => $memory->content,
+                'keywords'         => $memory->keywords,
+                'importance'       => $memory->importance,
+                'access_count'     => $memory->access_count ?? 0,
+                'last_accessed_at' => $memory->last_accessed_at?->toISOString(),
+                'vector_size'      => count($memory->tfidf_vector ?? []),
+                'created_at'       => $memory->created_at->toISOString(),
+                'updated_at'       => $memory->updated_at->toISOString(),
+            ], 2);
+
+            $separator = ",\n";
         }
+
+        yield ($separator === "\n" ? '' : "\n    ") . "]\n}";
+    }
+
+    /** Broken bytes in one memory must not break the whole file. */
+    private function encode(mixed $value, int $depth = 0): string
+    {
+        $json = json_encode(
+            $value,
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR
+        );
+
+        return str_replace("\n", "\n" . str_repeat('    ', $depth), $json);
     }
 
     /**

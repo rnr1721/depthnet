@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Chat\MessageCleaner;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -36,6 +37,8 @@ class AiPreset extends Model
         'compressor_preset_id',
         'compressor_extended_preset_id',
         'compaction_watchdog_limit',
+        'message_cleanup',
+        'message_cleanup_days',
         'knowledge_formulator_preset_id',
         'cp_context_limit',
         'voice_mp_commands',
@@ -74,6 +77,7 @@ class AiPreset extends Model
         'compressor_preset_id'       => 'integer',
         'compressor_extended_preset_id' => 'integer',
         'compaction_watchdog_limit'  => 'integer',
+        'message_cleanup_days'       => 'integer',
         'knowledge_formulator_preset_id' => 'integer',
         'cp_context_limit'           => 'integer',
         'max_context_limit'          => 'integer',
@@ -759,6 +763,19 @@ class AiPreset extends Model
     {
         $value = $this->compaction_watchdog_limit;
         return ($value === null || $value <= 0) ? null : $value;
+    }
+
+    /** What happens to old messages: one of MessageCleaner::MODES. Anything unknown keeps them. */
+    public function getMessageCleanup(): string
+    {
+        return in_array($this->message_cleanup, MessageCleaner::MODES, true)
+            ? $this->message_cleanup
+            : MessageCleaner::KEEP;
+    }
+
+    public function getMessageCleanupDays(): int
+    {
+        return max(1, (int) ($this->message_cleanup_days ?? 30));
     }
 
     public function allowsHandoffTo(): bool

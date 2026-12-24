@@ -17,13 +17,15 @@ use Illuminate\Database\Eloquent\Collection;
 interface ChatServiceInterface
 {
     /**
-     * Get all messages (global feed)
+     * The whole history of a preset, oldest first, for export.
      *
-     * @param integer $presetId
-     * @param integer|null $limit Limit the number of messages to retrieve
-     * @return Collection All messages
+     * Read in small portions, so its length does not matter. Without the
+     * system_prompt column: every agent message keeps a copy of the prompt it was
+     * made with, which is many times larger than the conversation itself.
+     *
+     * @return array{total: int, messages: \Illuminate\Support\LazyCollection<int, \App\Models\Message>}
      */
-    public function getAllMessages(int $presetId, ?int $limit = null): Collection;
+    public function streamAllMessages(int $presetId): array;
 
     /**
      * Get new messages after a specific ID (new messages)

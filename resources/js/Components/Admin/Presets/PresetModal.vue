@@ -105,6 +105,9 @@
                 <PresetCompaction v-model="form" :is-dark="isDark" :errors="errors"
                     :available-presets="availablePresets" />
 
+                <!-- Old messages -->
+                <PresetMessageCleanup v-model="form" :is-dark="isDark" />
+
                 <!-- Knowledge Formulator -->
                 <PresetKnowledge v-model="form" :is-dark="isDark" :errors="errors"
                     :available-presets="availablePresets" />
@@ -159,6 +162,7 @@ import PresetAgentSettings from './PresetAgentSettings.vue';
 import PresetEngineConfig from './PresetEngineConfig.vue';
 import PresetDefrag from './PresetDefrag.vue';
 import PresetCompaction from './PresetCompaction.vue';
+import PresetMessageCleanup from './PresetMessageCleanup.vue';
 import PresetKnowledge from './PresetKnowledge.vue';
 
 const { t } = useI18n();
@@ -224,6 +228,8 @@ const form = ref({
     compressor_preset_id: props.preset?.compressor_preset_id ?? null,
     compressor_extended_preset_id: props.preset?.compressor_extended_preset_id ?? null,
     compaction_watchdog_limit: props.preset?.compaction_watchdog_limit ?? null,
+    message_cleanup: props.preset?.message_cleanup ?? 'keep',
+    message_cleanup_days: props.preset?.message_cleanup_days ?? 30,
     knowledge_formulator_preset_id: props.preset?.knowledge_formulator_preset_id ?? null,
     defrag_enabled: props.preset?.defrag_enabled ?? false,
     defrag_prompt: props.preset?.defrag_prompt ?? null,

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Contracts\Agent\Plugins\TfIdfDocumentInterface;
+use App\Models\Concerns\RemembersCycle;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -26,6 +27,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class JournalEntry extends Model implements TfIdfDocumentInterface
 {
+    use RemembersCycle;
+
     protected $table = 'agent_journal';
 
     protected $fillable = [

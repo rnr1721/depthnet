@@ -2,7 +2,7 @@
 
 namespace App\Contracts\Chat;
 
-use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 interface ChatExporterServiceInterface
 {
@@ -12,9 +12,9 @@ interface ChatExporterServiceInterface
      * @param string $format
      * @param int $presetId
      * @param array $options
-     * @return Response
+     * @return StreamedResponse
      */
-    public function export(string $format, int $presetId, array $options = []): Response;
+    public function export(string $format, int $presetId, array $options = []): StreamedResponse;
 
     /**
      * Get available export formats

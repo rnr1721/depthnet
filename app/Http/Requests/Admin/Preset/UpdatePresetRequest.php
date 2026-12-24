@@ -45,6 +45,8 @@ class UpdatePresetRequest extends FormRequest
             'compressor_preset_id'      => 'nullable|integer|exists:ai_presets,id',
             'compressor_extended_preset_id' => 'nullable|integer|exists:ai_presets,id',
             'compaction_watchdog_limit' => 'nullable|integer|min:0|max:200',
+            'message_cleanup' => 'nullable|in:keep,prompts,delete',
+            'message_cleanup_days' => 'nullable|integer|min:1|max:3650',
             'knowledge_formulator_preset_id' => 'nullable|integer|exists:ai_presets,id',
             'cp_context_limit' => 'required|integer|min:4|max:20',
             'voice_mp_commands' => ['nullable','string'],

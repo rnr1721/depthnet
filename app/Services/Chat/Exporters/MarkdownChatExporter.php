@@ -45,32 +45,24 @@ class MarkdownChatExporter implements ChatExporterInterface
      * @param array $options
      * @return string
      */
-    public function export($messages, array $options = []): string
+    public function export(iterable $messages, int $total, array $options = []): iterable
     {
-        $output = [];
-
-        $output[] = "# Chat Export";
-        $output[] = "";
-        $output[] = "**Generated:** " . now()->format('Y-m-d H:i:s');
-        $output[] = "**Total messages:** " . $messages->count();
-        $output[] = "";
-        $output[] = "---";
-        $output[] = "";
+        yield implode("\n", [
+            "# Chat Export",
+            "",
+            "**Generated:** " . now()->format('Y-m-d H:i:s'),
+            "**Total messages:** " . $total,
+            "",
+            "---",
+            "",
+        ]);
 
         foreach ($messages as $message) {
             $timestamp = $message->created_at->format('Y-m-d H:i:s');
             $role = $this->formatRole($message->role);
 
-            $output[] = "## {$role}";
-            $output[] = "*{$timestamp}*";
-            $output[] = "";
-            $output[] = $message->content;
-            $output[] = "";
-            $output[] = "---";
-            $output[] = "";
+            yield "\n## {$role}\n*{$timestamp}*\n\n{$message->content}\n\n---\n";
         }
-
-        return implode("\n", $output);
     }
 
     /**

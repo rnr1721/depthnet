@@ -334,9 +334,7 @@ class VectorMemoryController extends Controller
             return back()->with('error', $result['message']);
         }
 
-        return response($result['content'])
-            ->header('Content-Type', $result['headers']['Content-Type'])
-            ->header('Content-Disposition', $result['headers']['Content-Disposition']);
+        return response()->stream($result['stream'], 200, $result['headers']);
     }
 
     /**

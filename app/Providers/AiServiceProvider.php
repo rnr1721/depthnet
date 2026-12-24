@@ -266,6 +266,7 @@ use App\Services\Agent\PluginMetadataService;
 use App\Services\Agent\PluginRegistry;
 use App\Services\Agent\Plugins\AgentPlugin;
 use App\Services\Agent\Plugins\AgentTaskPlugin;
+use App\Services\Agent\Plugins\ArchivePlugin;
 use App\Services\Agent\Plugins\BehaviorPlugin;
 use App\Services\Agent\Plugins\BeingPlugin;
 use App\Services\Agent\Plugins\CodePlugin;
@@ -942,6 +943,7 @@ class AiServiceProvider extends ServiceProvider
             SelfNotePlugin::class,
             ReflectPlugin::class,
             CompactPlugin::class,
+            ArchivePlugin::class,
             PlaywrightBrowserPlugin::class,
             DrawPlugin::class,
             WorkspacePlugin::class,

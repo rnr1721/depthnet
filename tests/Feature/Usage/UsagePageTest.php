@@ -67,6 +67,24 @@ class UsagePageTest extends TestCase
         $this->assertSame([2, 0, 1], array_column($report['by_day'], 'calls'));
     }
 
+    public function test_report_for_one_agent(): void
+    {
+        $a = $this->preset('A');
+        $b = $this->preset('B');
+        $this->usage(['preset_id' => $a->id, 'input' => 10]);
+        $this->usage(['preset_id' => $b->id, 'input' => 700]);
+        $this->usage();
+
+        $stats = app(UsageStats::class);
+        $one   = $stats->report(now()->startOfDay(), now(), $b->id);
+
+        $this->assertSame(700, $one['total']['input']);
+        $this->assertSame([700], array_column($one['by_model'], 'input'));
+        $this->assertSame([], $one['by_preset']);
+        // The filter does not stick to the next report
+        $this->assertSame(3, $stats->report(now()->startOfDay(), now())['total']['calls']);
+    }
+
     public function test_saving_and_deleting_a_price_reprices_recent_calls(): void
     {
         $row = $this->usage();

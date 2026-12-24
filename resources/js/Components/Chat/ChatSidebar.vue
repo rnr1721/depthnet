@@ -60,6 +60,7 @@
           <Link :href="knownSourcesLink" :class="linkClass">{{ t('known_sources') }}</Link>
           <Link :href="route('admin.agents.index')" :class="linkClass">{{ t('agents') }}</Link>
           <Link :href="wakesLink" :class="linkClass">{{ t('wake_manager') }}</Link>
+          <Link :href="usageLink" :class="linkClass">{{ t('usage_title') }}</Link>
           <!-- Memory group -->
           <div class="w-full">
             <button @click="memoryGroupOpen = !memoryGroupOpen" :class="[
@@ -274,6 +275,9 @@ const ontologyLink = computed(() =>
 );
 const wakesLink = computed(() =>
   routeWithPreset(route('admin.wakes.index'), props.currentPresetId)
+);
+const usageLink = computed(() =>
+  routeWithPreset(route('admin.usage.index'), props.currentPresetId)
 );
 const contractsLink = computed(() =>
   routeWithPreset(route('admin.contracts.index'), props.currentPresetId)

@@ -1838,6 +1838,8 @@ export default {
   usage_unknown: 'unknown',
   usage_unpriced_note: 'Calls without a price: {n}. The cost shown is lower than the real one — add the missing price below.',
   usage_empty: 'No model calls recorded for this period yet.',
+  usage_all_agents: 'All agents',
+  usage_empty_helper: 'A helper preset (RAG, voice, compressor) has none of its own: its calls count for the agent it works for.',
   usage_by_agent: 'By agent',
   usage_by_phase: 'What it went on',
   usage_by_model: 'By model',

@@ -15,6 +15,9 @@ use Illuminate\Support\Carbon;
  */
 class UsageStats
 {
+    /** Only this agent's calls; null = everything. */
+    private ?int $presetId = null;
+
     private const SUMS = 'COUNT(*) AS calls,
         COUNT(DISTINCT cycle_id) AS cycles,
         COALESCE(SUM(input), 0) AS input,
@@ -25,12 +28,15 @@ class UsageStats
         COALESCE(SUM(cost), 0) AS cost,
         SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END) AS unpriced';
 
-    public function report(Carbon $from, Carbon $to): array
+    /** @param int|null $presetId one agent (its helpers included), or null for all */
+    public function report(Carbon $from, Carbon $to, ?int $presetId = null): array
     {
+        $this->presetId = $presetId;
+
         return [
             'total'     => $this->row($this->calls($from, $to)->selectRaw(self::SUMS)->first()),
             'by_day'    => $this->byDay($from, $to),
-            'by_preset' => $this->byPreset($from, $to),
+            'by_preset' => $presetId === null ? $this->byPreset($from, $to) : [],
             'by_model'  => $this->by(['provider', 'model'], $from, $to),
             'by_phase'  => $this->by(['phase'], $from, $to),
         ];
@@ -89,7 +95,10 @@ class UsageStats
 
     private function calls(Carbon $from, Carbon $to): Builder
     {
-        return ModelUsage::query()->whereBetween('created_at', [$from, $to])->toBase();
+        return ModelUsage::query()
+            ->whereBetween('created_at', [$from, $to])
+            ->when($this->presetId !== null, fn ($q) => $q->where('preset_id', $this->presetId))
+            ->toBase();
     }
 
     private function row(?object $r): array

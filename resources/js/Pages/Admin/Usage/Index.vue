@@ -16,6 +16,14 @@
             <!-- Period and totals -->
             <section :class="[cardClass, 'p-6']">
                 <div class="flex flex-wrap items-center gap-2 mb-6">
+                    <select :value="presetId ?? ''" @change="setPreset($event.target.value)"
+                        :aria-label="t('usage_agent')" :class="[
+                            'w-full sm:w-64 rounded-xl border-0 ring-1 ring-inset focus:ring-2 focus:ring-indigo-500 px-4 py-2 text-sm',
+                            isDark ? 'bg-gray-700 text-white ring-gray-600' : 'bg-gray-50 text-gray-900 ring-gray-300'
+                        ]">
+                        <option value="">{{ t('usage_all_agents') }}</option>
+                        <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.name }}</option>
+                    </select>
                     <button v-for="p in periods" :key="p" type="button" @click="setPeriod(p)" :aria-pressed="p === days"
                         :class="[
                             'px-4 py-2 rounded-xl text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500',
@@ -46,6 +54,7 @@
 
             <p v-if="report.total.calls === 0" :class="[cardClass, 'p-8 text-center text-sm', mutedClass]">
                 {{ t('usage_empty') }}
+                <template v-if="presetId"><br>{{ t('usage_empty_helper') }}</template>
             </p>
 
             <!-- Breakdowns -->
@@ -70,7 +79,12 @@
                             <tbody :class="['divide-y', isDark ? 'divide-gray-700 text-gray-200' : 'divide-gray-200 text-gray-800']">
                                 <tr v-for="row in table.rows" :key="row.key">
                                     <td class="px-6 py-2 min-w-48">
-                                        <div>{{ row.label }}</div>
+                                        <button v-if="table.key === 'preset' && !row.deleted" type="button"
+                                            @click="setPreset(row.preset_id)"
+                                            :class="['text-left hover:underline', isDark ? 'text-indigo-400' : 'text-indigo-600']">
+                                            {{ row.label }}
+                                        </button>
+                                        <div v-else>{{ row.label }}</div>
                                         <div :class="['mt-1 h-1 rounded', isDark ? 'bg-gray-700' : 'bg-gray-100']" aria-hidden="true">
                                             <div class="h-1 rounded bg-indigo-500" :style="{ width: row.share + '%' }"></div>
                                         </div>
@@ -160,6 +174,8 @@ import PriceFormModal from '@/Components/Admin/Usage/PriceFormModal.vue';
 const { t, te, locale } = useI18n();
 
 const props = defineProps({
+    presets: { type: Array, default: () => [] },
+    presetId: { type: Number, default: null },
     days: { type: Number, required: true },
     periods: { type: Array, required: true },
     timezone: { type: String, required: true },
@@ -219,10 +235,10 @@ const withShare = (rows, key, label) => {
 };
 
 const tables = computed(() => [
-    {
+    ...(props.presetId === null ? [{
         key: 'preset', title: t('usage_by_agent'), head: t('usage_agent'),
         rows: withShare(props.report.by_preset, (r) => `${r.preset_id}:${r.name}`, presetName),
-    },
+    }] : []),
     {
         key: 'phase', title: t('usage_by_phase'), head: t('usage_phase'),
         rows: withShare(props.report.by_phase, (r) => r.phase, (r) => phaseName(r.phase)),
@@ -238,7 +254,9 @@ const tables = computed(() => [
 ]);
 
 // ── Actions ──────────────────────────────────────────────────────────────────
-const setPeriod = (days) => router.get(route('admin.usage.index'), { days }, { preserveScroll: true });
+const open = (query) => router.get(route('admin.usage.index'), query, { preserveScroll: true });
+const setPeriod = (days) => open({ days, ...(props.presetId ? { preset_id: props.presetId } : {}) });
+const setPreset = (id) => open({ days: props.days, ...(id ? { preset_id: id } : {}) });
 
 const openPrice = (price) => {
     editing.value = price;

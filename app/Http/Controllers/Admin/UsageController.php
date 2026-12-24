@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\Usage\ModelPriceRequest;
+use App\Models\AiPreset;
 use App\Models\ModelPrice;
 use App\Models\ModelUsage;
 use App\Services\Agent\Usage\PriceBook;
@@ -15,6 +16,9 @@ use Inertia\Response;
 
 /**
  * Token usage and cost: statistics for a period, and the price table.
+ *
+ * ?preset_id narrows the statistics to one agent, like on the other preset-aware
+ * pages; without it (or with an unknown id) all agents are shown.
  *
  * Saving or removing a price re-prices the last REPRICE_DAYS days right away;
  * older calls are for `php artisan usage:recalculate`.
@@ -35,11 +39,16 @@ class UsageController extends Controller
         $days = (int) $request->query('days', 7);
         $days = in_array($days, self::PERIODS, true) ? $days : 7;
 
+        $presets  = AiPreset::withoutSpawns()->orderBy('name')->get(['id', 'name']);
+        $presetId = $presets->firstWhere('id', (int) $request->query('preset_id', 0))?->id;
+
         return Inertia::render('Admin/Usage/Index', [
+            'presets'   => $presets,
+            'presetId'  => $presetId,
             'days'      => $days,
             'periods'   => self::PERIODS,
             'timezone'  => config('app.timezone'),
-            'report'    => $this->stats->report(now()->startOfDay()->subDays($days - 1), now()),
+            'report'    => $this->stats->report(now()->startOfDay()->subDays($days - 1), now(), $presetId),
             'prices'    => ModelPrice::query()
                 ->orderBy('provider')->orderBy('model')->orderByDesc('effective_from')
                 ->get()

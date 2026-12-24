@@ -44,7 +44,7 @@ interface RagItemInterface
      * The section's renderer knows what to pull out based on section type.
      *
      * Examples:
-     *   - memory  : ['document' => Memory, 'composite_score' => 0.81, 'source' => 'embedding']
+     *   - memory  : ['document' => Memory, 'similarity' => 0.63, 'source' => 'embedding']
      *   - journal : ['entry' => JournalEntry, 'is_anchor' => true]
      *   - file    : ['chunk' => FileChunk, 'similarity' => 0.72]
      *   - person  : ['person_name' => 'Eugeny', 'fact_id' => 12]

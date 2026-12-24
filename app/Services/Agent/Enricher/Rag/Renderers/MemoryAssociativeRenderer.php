@@ -12,7 +12,6 @@ final class MemoryAssociativeRenderer extends AbstractMemoryRenderer
         parent::__construct(
             sectionType:       RagSectionType::MemoryAssociative->value,
             label:             '[ASSOCIATIVE MEMORY]',
-            useCompositeScore: true,
             pulse:             $pulse,
         );
     }

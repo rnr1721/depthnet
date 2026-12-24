@@ -75,7 +75,7 @@ Each config can search any combination of sources:
 - `flat` — top-K similarity search across all memories
 - `associative` — finds the most relevant memory, then expands to related ones via the association graph
 
-If both `flat` and `associative` are selected, associative runs first and flat supplements.
+In associative mode a plain similarity search runs as well; what only it found is listed separately, as semantic memory. The percentage next to a memory is its plain similarity to the query. A memory reached through another one says `linked` instead. The *keyword memory — no embedding yet* section holds only records that have no vector; its percentages are on another scale.
 
 ---
 

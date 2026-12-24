@@ -57,6 +57,8 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
     /**
      * Minimum cosine similarity to create an edge in the local graph.
      * Lower values = denser graph = more hops, but slower and noisier.
+     * Used until the embedding capability has a link floor of its own: models
+     * differ, and where two random notes already score 50%, this links everything.
      */
     protected const GRAPH_EDGE_THRESHOLD = 0.45;
 
@@ -79,6 +81,9 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
     protected const CHAIN_IMPORTANCE_BOOST    = 0.05;
     protected const MAX_IMPORTANCE            = 5.0;
     protected const SATURATION_PENALTY_FACTOR = 0.5;
+
+    /** The most that frequent recall can add to a memory's score. */
+    protected const ACCESS_BOOST = 0.15;
 
     // ─────────────────────────────────────────────────────────────────────────
 
@@ -172,6 +177,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             $searchLimit = $config['search_limit'] ?? 5;
             $chainDepth  = $config['chain_depth']  ?? 3;
             $threshold   = $this->embeddingService->threshold($preset, $config['similarity_threshold'] ?? 0.2);
+            $linkFloor   = $this->embeddingService->linkThreshold($preset, self::GRAPH_EDGE_THRESHOLD);
             $model       = $this->embeddingService->modelKey($preset);
 
             // ── Step 1: embed the query ──────────────────────────────────────
@@ -251,7 +257,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                     query:         EmbeddingCompat::compatible($this->memoryBaseQuery($preset, $memQuery), $model),
                     vectors:       $seedVectors,
                     keep:          self::MAX_NEIGHBOURS_PER_NODE + 1, // +1: the seed finds itself
-                    minSimilarity: self::GRAPH_EDGE_THRESHOLD,
+                    minSimilarity: $linkFloor,
                     columns:       ['created_at'],
                     accept:        $rowFilter,
                 );
@@ -303,7 +309,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             // costs seconds in PHP once the candidate set is query-specific.
             $vectors = $withEmbedding->map(fn ($m) => $m->embedding)->all();
             $adj     = [];
-            $neighboursOf = function (int $nodeIdx) use (&$adj, $vectors): array {
+            $neighboursOf = function (int $nodeIdx) use (&$adj, $vectors, $linkFloor): array {
                 if (isset($adj[$nodeIdx])) {
                     return $adj[$nodeIdx];
                 }
@@ -313,7 +319,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                         continue;
                     }
                     $sim = $this->embeddingService->cosineSimilarity($vectors[$nodeIdx], $vec);
-                    if ($sim >= self::GRAPH_EDGE_THRESHOLD) {
+                    if ($sim >= $linkFloor) {
                         $neighbours[] = ['index' => $j, 'weight' => $sim];
                     }
                 }
@@ -322,12 +328,16 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             };
 
             // ── Step 4: graph walk ───────────────────────────────────────────
-            $visited  = [];
-            $frontier = $seedIndices;
+            // Relevance alone travels along the links. Carrying the composite score
+            // instead multiplied the access weight at every hop.
+            $relevance = [];
+            $visited   = [];
+            $frontier  = $seedIndices;
 
             foreach ($seedIndices as $idx) {
-                $memory        = $withEmbedding[$idx];
-                $visited[$idx] = $this->compositeScore(
+                $memory          = $withEmbedding[$idx];
+                $relevance[$idx] = $initialScores[$idx];
+                $visited[$idx]   = $this->compositeScore(
                     $initialScores[$idx],
                     $memory->access_count ?? 0,
                     $memory->last_accessed_at,
@@ -348,7 +358,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                         }
 
                         $memory    = $withEmbedding[$nIdx];
-                        $propScore = $visited[$nodeIdx] * $weight;
+                        $propScore = $relevance[$nodeIdx] * $weight;
                         $score     = $this->compositeScore(
                             $propScore,
                             $memory->access_count ?? 0,
@@ -356,7 +366,8 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                             $memory->created_at,
                         );
 
-                        $visited[$nIdx] = $score;
+                        $relevance[$nIdx] = $propScore;
+                        $visited[$nIdx]   = $score;
                         $nextFrontier[] = $nIdx;
                     }
                 }
@@ -383,7 +394,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                     'memory'          => $memory,
                     'similarity'      => $initialScores[$idx] ?? null,
                     'composite_score' => $score,
-                    'source'          => isset($initialScores[$idx]) ? 'embedding_graph' : 'embedding_graph_hop',
+                    'source'          => in_array($idx, $seedIndices, true) ? 'embedding_graph' : 'embedding_graph_hop',
                 ];
             }
 
@@ -433,7 +444,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
                             ),
                             vectors:       $anchorVectors,
                             keep:          4,
-                            minSimilarity: self::GRAPH_EDGE_THRESHOLD,
+                            minSimilarity: $linkFloor,
                         );
 
                         $bridgeIds = [];
@@ -552,7 +563,8 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
     }
 
     /**
-     * Composite score: base_score * access_weight * time_weight * saturation_penalty.
+     * Composite score: base_score * access_weight * time_weight. For ranking only —
+     * not a similarity, never shown as one.
      * Mirrors VectorMemoryAssociativeService::computeCompositeScore().
      */
     private function compositeScore(
@@ -561,7 +573,13 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
         Carbon|null $lastAccessedAt,
         Carbon|null $createdAt,
     ): float {
-        $accessWeight = 1.0 + (log(1 + $accessCount) / log(101));
+        // How often it was recalled is a hint, not a reason: at most +15%, so a
+        // popular memory cannot outrank a clearly closer one. Being recalled many
+        // times within a few days counts for less, but never pushes it down.
+        $ageInDays  = $createdAt ? max(1, $createdAt->diffInDays(now())) : 1;
+        $saturation = 1.0 / (1.0 + ($accessCount / $ageInDays) * self::SATURATION_PENALTY_FACTOR);
+        $popularity = min(1.0, log(1 + $accessCount) / log(101));
+        $accessWeight = 1.0 + self::ACCESS_BOOST * $popularity * $saturation;
 
         // Freshness of the last touch — last recall, or creation if never
         // recalled. A tie-breaker between TIME_WEIGHT_FLOOR and 1.0, not a
@@ -576,11 +594,7 @@ class EmbeddingAssociativeVectorMemoryService extends EmbeddingVectorMemoryServi
             $timeWeight = self::TIME_WEIGHT_FLOOR + (1.0 - self::TIME_WEIGHT_FLOOR) * exp(-$lambda * $daysSince);
         }
 
-        $ageInDays         = $createdAt ? max(1, $createdAt->diffInDays(now())) : 1;
-        $accessRate        = $accessCount / $ageInDays;
-        $saturationPenalty = 1.0 / (1.0 + ($accessRate * self::SATURATION_PENALTY_FACTOR));
-
-        return $baseScore * $accessWeight * $timeWeight * $saturationPenalty;
+        return $baseScore * $accessWeight * $timeWeight;
     }
 
     // ── Access stats ──────────────────────────────────────────────────────────

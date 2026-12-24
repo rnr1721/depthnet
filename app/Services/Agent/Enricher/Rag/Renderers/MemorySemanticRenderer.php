@@ -12,7 +12,6 @@ final class MemorySemanticRenderer extends AbstractMemoryRenderer
         parent::__construct(
             sectionType:       RagSectionType::MemorySemantic->value,
             label:             '[SEMANTIC MEMORY]',
-            useCompositeScore: true,
             pulse:             $pulse,
         );
     }

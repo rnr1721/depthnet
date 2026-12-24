@@ -10,7 +10,7 @@ use Carbon\Carbon;
  * Associative vector memory service.
  *
  * Extends base TF-IDF search with:
- * - Composite scoring: tfidf * log(1 + access_count) * time_decay(last_accessed_at)
+ * - Composite scoring: tfidf, nudged by access_count and time_decay(last_accessed_at)
  * - Associative chain traversal: top result seeds the next search step
  * - Access tracking: each touched memory gets access_count++ and last_accessed_at update
  * - Importance reinforcement: memories that act as "bridges" gain importance over time
@@ -53,6 +53,9 @@ class VectorMemoryAssociativeService extends VectorMemoryService
      * Maximum importance value a memory can reach.
      */
     protected const MAX_IMPORTANCE = 5.0;
+
+    /** The most that frequent recall can add to a memory's score. */
+    protected const ACCESS_BOOST = 0.15;
 
     /**
      * Saturation penalty factor to prevent overemphasis on frequently accessed memories.
@@ -276,9 +279,9 @@ class VectorMemoryAssociativeService extends VectorMemoryService
      *
      * Formula: tfidf_score * access_weight * time_weight
      *
-     * access_weight = log(1 + access_count) normalized to [1, 2]
+     * access_weight = log(1 + access_count) normalized to [1, 1.15]
      *   - New memory (0 accesses) → weight 1.0 (no penalty)
-     *   - Frequently accessed memory → up to 2.0x boost
+     *   - Frequently accessed memory → up to 1.15x, a tie-breaker
      *
      * time_weight = exponential decay based on days since last access.
      *   - Never accessed / just stored → weight 1.0
@@ -288,7 +291,7 @@ class VectorMemoryAssociativeService extends VectorMemoryService
      * @param int $accessCount Number of times this memory was accessed
      * @param \Carbon\Carbon|null $lastAccessedAt Timestamp of last access
      * @param \Carbon\Carbon|null $createdAt Timestamp of memory creation
-     * @return float Composite score in range [0, ~2]
+     * @return float Composite score, for ranking only — not a similarity
      */
     protected function computeCompositeScore(
         float $tfidfScore,
@@ -296,9 +299,13 @@ class VectorMemoryAssociativeService extends VectorMemoryService
         Carbon|null $lastAccessedAt = null,
         Carbon|null $createdAt = null
     ): float {
-        // Access weight: logarithmic growth, normalized to [1.0, 2.0]
-        // log(1) = 0 → 1.0, log(101) ≈ 4.6 → ≈ 2.0 at 100 accesses
-        $accessWeight = 1.0 + (log(1 + $accessCount) / log(101));
+        // How often it was recalled is a hint, not a reason: at most +15%, so a
+        // popular memory cannot outrank a clearly closer one. Being recalled many
+        // times within a few days counts for less, but never pushes it down.
+        $ageInDays  = $createdAt ? max(1, $createdAt->diffInDays(now())) : 1;
+        $saturation = 1.0 / (1.0 + ($accessCount / $ageInDays) * self::SATURATION_PENALTY_FACTOR);
+        $popularity = min(1.0, log(1 + $accessCount) / log(101));
+        $accessWeight = 1.0 + self::ACCESS_BOOST * $popularity * $saturation;
 
         // Time weight: freshness of the last touch — last recall, or creation
         // if never recalled (a recalled memory must not rank below one that
@@ -315,11 +322,7 @@ class VectorMemoryAssociativeService extends VectorMemoryService
             $timeWeight     = self::TIME_WEIGHT_FLOOR + (1.0 - self::TIME_WEIGHT_FLOOR) * exp(-$lambda * $daysSinceTouch);
         }
 
-        $ageInDays         = $createdAt ? max(1, $createdAt->diffInDays(now())) : 1;
-        $accessRate        = ($accessCount ?? 0) / $ageInDays;
-        $saturationPenalty = 1.0 / (1.0 + ($accessRate * self::SATURATION_PENALTY_FACTOR));
-
-        return $tfidfScore * $accessWeight * $timeWeight * $saturationPenalty;
+        return $tfidfScore * $accessWeight * $timeWeight;
     }
 
     /**

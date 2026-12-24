@@ -164,6 +164,11 @@ class EmbeddingService implements EmbeddingServiceInterface
         return $floor === null ? $default : max($default, $floor);
     }
 
+    public function linkThreshold(AiPreset $preset, float $default): float
+    {
+        return $this->resolveProvider($preset)?->getLinkFloor() ?? $default;
+    }
+
     // -------------------------------------------------------------------------
     // Private
     // -------------------------------------------------------------------------

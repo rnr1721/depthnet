@@ -106,6 +106,10 @@ class CalibrateEmbeddingCommand extends Command
             $this->pct($this->percentile($pairs, 99)),
         ]]);
 
+        $link = (int) ceil(($this->percentile($pairs, 95) ?? 0) * 100);
+        $this->line("Suggested link floor: <info>{$link}%</info>"
+            . ' (same place → Link floor). Two notes closer than that are related, not just written by the same hand.');
+
         // ── 2. Probes ───────────────────────────────────────────────────────
         $probes = array_merge(
             array_map(fn ($q) => ['nonsense', $q], self::NONSENSE),

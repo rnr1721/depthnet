@@ -19,7 +19,6 @@ final class MemoryAdditionalRenderer extends AbstractMemoryRenderer
         parent::__construct(
             sectionType:       RagSectionType::MemoryAdditional->value,
             label:             '[ADDITIONAL MEMORY]',
-            useCompositeScore: false,
             pulse:             $pulse,
         );
     }

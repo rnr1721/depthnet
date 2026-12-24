@@ -126,6 +126,10 @@ Designed for agents that build deep interconnected knowledge over time. The sear
 
 Memories in associative mode also accumulate access statistics. Frequently retrieved memories gain a small importance boost over time (similar to long-term potentiation), while memories that haven't been accessed in a long time gradually become lower priority. When the memory limit is reached, the *weakest* memories are removed first — not necessarily the oldest ones.
 
+Meaning decides the order. How often and how recently a memory was recalled only nudges it: at most +15% for popularity, at most −30% for age.
+
+With the embedding engine, two memories are linked when their similarity reaches the **Link floor** of the embedding capability (see below).
+
 When the agent applies a domain filter, the associative chain stays inside the requested domains for the entire walk — giving "associations within a context" semantics. With **Cross-domain bridges** enabled (associative + embedding), the top in-domain results also become anchors for a sideways look: strong semantic links into other domains can surface up to two extra results marked as bridges, without taking slots away from the main answer.
 
 ## Commands
@@ -256,6 +260,10 @@ php artisan embedding:calibrate 1 --probe="what do I know about Sergey" --probe=
 ```
 
 The command reports how similar random pairs of stored notes are, and the top matches for nonsense probes (noise by definition) and for your real questions. The floor belongs above the nonsense scores and below the real ones; the command suggests a starting value.
+
+### Link floor
+
+For associative search: how similar two *stored* memories must be to count as linked. Notes by one agent about one life resemble each other, so this must be well above the similarity of two random notes — otherwise everything is linked to everything and associations are random. `embedding:calibrate` suggests the value that 95% of random pairs stay below. Empty = 45%.
 
 Recall shows the similarity of notes and episodes found by meaning, e.g. `(63%)`, so an agent can tell a weak nearest neighbour from a real memory.
 

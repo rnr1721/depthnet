@@ -28,6 +28,8 @@ trait UsesMemorySandbox
 
     protected ?float $fakeFloor = null;
 
+    protected ?float $fakeLinkFloor = null;
+
     protected function setUpMemorySandbox(): void
     {
         if (!extension_loaded('pdo_sqlite')) {
@@ -172,6 +174,7 @@ trait UsesMemorySandbox
             public array $vectors = [];
             public ?string $model = null;
             public ?float $floor = null;
+            public ?float $linkFloor = null;
             public function __construct() {}
             public function isAvailable(AiPreset $preset): bool { return true; }
             public function embed(string $text, AiPreset $preset): ?array { return $this->vectors[$text] ?? null; }
@@ -184,10 +187,15 @@ trait UsesMemorySandbox
             {
                 return $this->floor === null ? $default : max($default, $this->floor);
             }
+            public function linkThreshold(AiPreset $preset, float $default): float
+            {
+                return $this->linkFloor ?? $default;
+            }
         }))->newInstanceWithoutConstructor();
         $embedding->vectors = &$this->queryVectors;
         $embedding->model   = &$this->fakeModel;
         $embedding->floor   = &$this->fakeFloor;
+        $embedding->linkFloor = &$this->fakeLinkFloor;
 
         $this->app->instance(EmbeddingService::class, $embedding);
         $this->app->instance(EmbeddingServiceInterface::class, $embedding);

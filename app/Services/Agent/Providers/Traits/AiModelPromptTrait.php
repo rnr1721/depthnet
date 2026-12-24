@@ -6,6 +6,9 @@ use App\Contracts\Agent\AiModelRequestInterface;
 
 trait AiModelPromptTrait
 {
+    /** Whose engine this is — known from the first request; used for usage accounting. */
+    protected ?int $requestPresetId = null;
+
     protected function prepareMessage(
         AiModelRequestInterface $request
     ): string {
@@ -21,6 +24,7 @@ trait AiModelPromptTrait
             $request->getPreset()->getId()
         );
 
+        $this->requestPresetId = $request->getPreset()->getId();
         $request->setResolvedSystemPrompt($finalMessage);
         $this->dumpPrompt($request->getPreset()->getId(), $finalMessage);
 

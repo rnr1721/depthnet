@@ -6,6 +6,7 @@ use App\Contracts\Agent\Status\AgentStatusServiceInterface;
 use App\Contracts\Agent\Telemetry\AgentTelemetryInterface;
 use App\Services\Agent\Telemetry\NullAgentTelemetry;
 use Illuminate\Contracts\Cache\Repository as Cache;
+use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -34,6 +35,7 @@ class AgentStatusService implements AgentStatusServiceInterface
     private const MAX_STEPS    = 80;
 
     private ?int $presetId = null;
+    private string $cycleId = '';
 
     /** @var array<int, array{phase: string, label: ?string, started: float, step: ?int}> */
     private array $stack = [];
@@ -64,6 +66,7 @@ class AgentStatusService implements AgentStatusServiceInterface
     {
         $this->safe(function () use ($presetId) {
             $this->presetId     = $presetId;
+            $this->cycleId      = (string) Str::ulid();
             $this->stack        = [];
             $this->steps        = [];
             $this->cycleStarted = microtime(true);
@@ -192,6 +195,21 @@ class AgentStatusService implements AgentStatusServiceInterface
             $this->telemetry->modelUsage($provider, $model, $tokens);
             $this->publish();
         });
+    }
+
+    public function currentCycle(): ?array
+    {
+        if ($this->presetId === null) {
+            return null;
+        }
+
+        $top = $this->stack[array_key_last($this->stack) ?? -1] ?? null;
+
+        return [
+            'preset_id' => $this->presetId,
+            'cycle_id'  => $this->cycleId,
+            'phase'     => $top['phase'] ?? null,
+        ];
     }
 
     public function event(string $name, array $attributes = []): void

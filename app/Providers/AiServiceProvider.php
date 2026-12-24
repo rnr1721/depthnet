@@ -104,6 +104,7 @@ use App\Contracts\Agent\Status\AgentStatusServiceInterface;
 use App\Contracts\Agent\Terminal\TerminalServiceInterface;
 use App\Contracts\Agent\ToolCallParserInterface;
 use App\Contracts\Agent\ToolSchemaBuilderInterface;
+use App\Contracts\Agent\Usage\UsageRecorderInterface;
 use App\Contracts\Agent\VectorMemory\DefragServiceInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryExporterInterface;
 use App\Contracts\Agent\VectorMemory\VectorMemoryFactoryInterface;
@@ -329,6 +330,7 @@ use App\Services\Agent\Status\AgentStatusService;
 use App\Services\Agent\Terminal\TerminalService;
 use App\Services\Agent\ToolCallParser;
 use App\Services\Agent\ToolSchemaBuilder;
+use App\Services\Agent\Usage\UsageRecorder;
 use App\Services\Agent\VectorMemory\DefragService;
 use App\Services\Agent\VectorMemory\EmbeddingAssociativeVectorMemoryService;
 use App\Services\Agent\VectorMemory\EmbeddingVectorMemoryService;
@@ -358,6 +360,7 @@ class AiServiceProvider extends ServiceProvider
         // Agent status: SINGLETON — keeps the phase stack of the cycle
         // running in this worker process (see AgentStatusService).
         $this->app->singleton(AgentStatusServiceInterface::class, AgentStatusService::class);
+        $this->app->singleton(UsageRecorderInterface::class, UsageRecorder::class);
 
         $this->app->singleton(PulseServiceInterface::class, PulseService::class);
 

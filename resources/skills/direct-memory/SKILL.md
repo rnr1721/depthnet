@@ -1,8 +1,8 @@
 ---
 name: direct-memory
-description: Direct access to the individual memory stores behind knowledge — the journal, semantic notes, people and the entity graph — for browsing, correcting, merging and removing what is stored. Use when knowledge cannot do it — forgetting anything other than a note, fixing a wrong fact, merging duplicates, managing aliases or domains, reading entries by ID or in time order.
+description: Direct access to the individual memory stores behind knowledge — the journal, semantic notes, people and the entity graph — for browsing, correcting, merging and removing what is stored. Use when knowledge cannot do it — forgetting anything other than a note, fixing a wrong fact, merging duplicates, managing aliases or domains, reading entries by ID or in time order, reading the original conversation a memory came from.
 metadata:
-  depthnet-tools: "journal, vectormemory, person, ontology"
+  depthnet-tools: "journal, vectormemory, person, ontology, archive"
 ---
 
 `knowledge` is the front door to memory: it decides where each piece of knowledge lives and searches all of it at once. Behind it are four separate stores. This skill opens them directly. The tools' own descriptions show the exact syntax; this skill is about when to reach past `knowledge` and how to keep memory clean.
@@ -14,7 +14,8 @@ Keep writing and recalling through `knowledge` — it puts things in the same st
 - **remove or correct** — `knowledge` can only forget notes. Episodes, person facts and graph entries are removed or fixed here;
 - **tidy** — merge duplicate entities, add or remove aliases, move notes between domains, purge an outdated domain;
 - **browse** — the latest entries in time order, a single entry in full by ID, everyone you know, all note domains;
-- **look deeper** — an entity's neighbourhood two or three hops out, a precise date window in the journal.
+- **look deeper** — an entity's neighbourhood two or three hops out, a precise date window in the journal;
+- **go back to the source** — the conversation in which a note, an episode or a fact was written.
 
 Every store addresses its items by ID. Search or list first, take the ID from the result, then act on that ID. Removing by a text match picks the closest item, which is not always the one you meant.
 
@@ -27,6 +28,14 @@ Every store addresses its items by ID. Search or list first, take the ID from th
 **person — facts about people.** Each fact has its own ID. A person's record holds all their names in one string — "Primary / Alias / Alias" — so they are found by any of them. `find` searches names, `search` searches facts by meaning, `recall` gives everything about one person. Aliases are added or removed through the ID of any fact about that person. `forget` removes the person with all their facts; `delete` removes one fact.
 
 **ontology — what is, and how things relate over time.** Nodes (entities with a class), edges (relations between nodes, optionally dated) and properties. Names follow a contract the tool describes: one lowercase English noun per node, PascalCase class, snake_case relation. `snapshot` shows a node with its neighbourhood, deeper on request. `merge` folds one node into another and deletes the first. `close` ends a node's current edges and properties without erasing them — the graph keeps history, so something that stopped being true is closed, not deleted.
+
+## Where a memory came from
+
+A memory is your retelling; the conversation is what was actually said. `archive` takes the ID of a note (`note:12`), a journal entry (`episode:3`) or a fact about a person (`person:7`) and shows the messages it was made from, with a few on each side. `before` and `after` read on from any message shown.
+
+Worth doing when the exact words matter, when two memories disagree, before correcting a fact you are not sure of, or when a note no longer makes sense by itself. Not worth doing for every recall.
+
+Read its answer closely. *Approximate, by time* means the record has no link and you see only what was being said around then. *No longer stored* means the conversation is gone, not that it never happened. If the source says something other than the memory, correct the memory.
 
 ## Keeping memory clean
 

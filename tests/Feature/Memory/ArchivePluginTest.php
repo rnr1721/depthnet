@@ -70,7 +70,7 @@ class ArchivePluginTest extends TestCase
 
         $this->assertStringContainsString("Where the note #{$id} came from", $out);
         $this->assertStringContainsString('USER: time feels like a spiral to me', $out);
-        $this->assertStringContainsString(">>> #{$answer} [2026-09-20 14:00] AGENT: a spiral, not a circle", $out);
+        $this->assertStringContainsString(">>> #{$answer} [2026-09-20 14:00] ME: a spiral, not a circle", $out);
         $this->assertStringContainsString('exactly', $out);
         $this->assertStringNotContainsString('too far away', $out);
         $this->assertStringNotContainsString('APPROXIMATE', $out);
@@ -88,7 +88,7 @@ class ArchivePluginTest extends TestCase
         $out = $this->archive('note:' . $this->note('C1') . ' | 1');
 
         $this->assertStringContainsString('the question', $out, 'the nudge does not take the place of a real message');
-        $this->assertStringContainsString('vectormemory store: spiral', $out);
+        $this->assertStringContainsString('[vectormemory store] spiral', $out);
         $this->assertStringContainsString('RESULT: Stored.', $out);
         $this->assertStringNotContainsString('speech copy', $out);
         $this->assertStringNotContainsString('Continue your thinking', $out);
@@ -117,8 +117,76 @@ class ArchivePluginTest extends TestCase
 
         $out = $this->archive('note:' . $this->note(null));
 
-        $this->assertStringStartsWith('APPROXIMATE, by time only', $out);
+        $this->assertStringStartsWith('APPROXIMATE, by time only — not proof', $out);
         $this->assertMatchesRegularExpression('/>>> #\d+ \[2026-09-20 13:55\] USER: around then/', $out);
+    }
+
+    public function test_an_unlinked_record_is_found_by_its_own_words(): void
+    {
+        $call = fn (string $text) => ['tool_calls_raw' => json_encode(['tool_calls' => [['id' => 'c', 'type' => 'function',
+            'function' => ['name' => 'knowledge', 'arguments' => json_encode(['method' => 'remember', 'content' => $text])]]]])];
+        $wrote = $this->message('command', '{}', at: '2026-09-20 13:58', meta: $call('Время для Eugeny это спираль'));
+        $this->message('command', '{}', at: '2026-09-20 14:00', meta: $call('что-то совсем другое, ближе по времени'));
+        $id = DB::table('vector_memories')->insertGetId([
+            'preset_id' => $this->preset->id, 'content' => "Время для  Eugeny\nэто спираль", 'created_at' => '2026-09-20 14:00', 'updated_at' => now(),
+        ]);
+
+        $out = $this->archive("note:{$id}");
+
+        $this->assertStringContainsString('found by its text', $out);
+        $this->assertStringContainsString(">>> #{$wrote} ", $out);
+        $this->assertStringNotContainsString('APPROXIMATE', $out);
+    }
+
+    public function test_a_neighbouring_conversation_is_not_offered_in_place_of_a_lost_one(): void
+    {
+        $near = $this->message('user', 'an unrelated evening talk', at: '2026-09-20 19:00');
+
+        $out = $this->archive('note:' . $this->note(null, '2026-09-20 14:00'));
+
+        $this->assertStringNotContainsString('unrelated evening talk', $out);
+        $this->assertStringContainsString('nothing said within an hour of 2026-09-20 14:00 is stored', $out);
+        $this->assertStringContainsString("after it — 2026-09-20 19:00 (message:{$near})", $out);
+    }
+
+    public function test_the_chat_can_be_opened_at_a_moment(): void
+    {
+        $this->message('user', 'morning', at: '2026-12-09 08:00');
+        $this->message('user', 'the apartment plan', at: '2026-12-09 14:25');
+
+        $this->assertMatchesRegularExpression('/>>> #\d+ \[2026-12-09 14:25\] USER: the apartment plan/', $this->archive('time:2026-12-09 14:30'));
+        $this->assertMatchesRegularExpression('/>>> #\d+ \[2026-12-09 08:00\] USER: morning/', $this->archive('time:2026-12-09'));
+
+        $none = $this->archive('time:2026-12-08');
+        $this->assertStringStartsWith('Nothing said on 2026-12-08 is stored.', $none);
+        $this->assertStringNotContainsString('morning', $none);
+        $this->assertStringStartsWith('Error:', $this->archive('time:last week'));
+        $this->assertStringStartsWith('Error:', $this->archive('time:2026-13-45'));
+    }
+
+    public function test_words_are_not_shortened_when_there_is_room(): void
+    {
+        $speech = implode("\n", array_map(fn ($i) => "Предложение номер {$i} целиком.", range(1, 100)));
+        $id     = $this->message('command', '{}', meta: ['tool_calls_raw' => json_encode(['content' => 'сначала подумала',
+            'tool_calls' => [['id' => 'c', 'type' => 'function', 'function' => ['name' => 'speak', 'arguments' => json_encode(['content' => $speech])]]]])]);
+
+        $out = $this->archive("message:{$id} | 1");
+
+        $this->assertStringContainsString("сначала подумала\n[speak] " . $speech, $out);
+        $this->assertStringNotContainsString('[cut]', $out);
+    }
+
+    public function test_it_says_who_spoke(): void
+    {
+        Schema::create('users', function (Blueprint $t) {
+            $t->id();
+            $t->string('name');
+        });
+        DB::table('users')->insert(['id' => 4, 'name' => 'Eugeny']);
+        $id = $this->message('user', 'hello');
+        DB::table('messages')->where('id', $id)->update(['from_user_id' => 4]);
+
+        $this->assertStringContainsString('USER (Eugeny): hello', $this->archive("message:{$id}"));
     }
 
     public function test_ways_of_not_finding_are_told_apart(): void
@@ -162,6 +230,7 @@ class ArchivePluginTest extends TestCase
         $own = $this->archive('episode:' . $this->episode('I decided something else.', 'C5'));
         $this->assertStringNotContainsString('recap of a longer stretch', $own);
         $this->assertStringContainsString('a new day', $own);
+        $this->assertStringContainsString('FOLD — my context was cleared here', $own);
     }
 
     public function test_long_messages_are_cut_so_that_the_answer_stays_bounded(): void

@@ -52,6 +52,7 @@ class ArchivePlugin implements CommandPluginInterface
             'Conversation behind a note:      [archive]note:123[/archive]',
             'Behind a journal entry:          [archive]episode:45[/archive]',
             'Behind a fact about a person:    [archive]person:7[/archive]',
+            'What was said at a time:         [archive]time:2026-12-09 14:30[/archive], [archive]time:2026-12-09[/archive]',
             'More messages on each side:      [archive]note:123 | 10[/archive]',
             'Read on, earlier or later:       [archive before]message:9870[/archive], [archive after]message:9880[/archive]',
         ];
@@ -74,8 +75,8 @@ class ArchivePlugin implements CommandPluginInterface
                     'content' => [
                         'type'        => 'string',
                         'description' => 'What to look behind: note:ID, episode:ID (journal entry), person:ID (a fact), '
-                            . 'or message:ID. Add " | N" for the number of messages, up to ' . DialogueArchive::MAX_RADIUS
-                            . ' (default ' . DialogueArchive::DEFAULT_RADIUS . '). Example: "note:123 | 10".',
+                            . 'message:ID, or time:YYYY-MM-DD HH:MM. Add " | N" for the number of messages, up to ' . DialogueArchive::MAX_RADIUS
+                            . ' (default ' . DialogueArchive::DEFAULT_RADIUS . '); fewer messages are shown more fully. Example: "note:123 | 10".',
                     ],
                 ],
                 'required'   => ['content'],

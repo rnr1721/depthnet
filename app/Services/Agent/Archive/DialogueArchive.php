@@ -2,14 +2,17 @@
 
 namespace App\Services\Agent\Archive;
 
-use App\Contracts\Agent\CommandParserInterface;
 use App\Contracts\Agent\ToolCallParserInterface;
 use App\Models\AiPreset;
 use App\Models\JournalEntry;
 use App\Models\Message;
 use App\Models\PersonMemory;
+use App\Models\User;
 use App\Models\VectorMemory;
+use App\Services\Agent\Capabilities\Vision\ImageTrace;
+use App\Services\Agent\Capabilities\Vision\VisionImageStore;
 use App\Services\Agent\Compaction\FoldTranscript;
+use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
@@ -20,8 +23,9 @@ use Illuminate\Database\Eloquent\Model;
  *
  * A note, an episode or a fact is the agent's retelling; the messages are what
  * was actually said. The link is the thinking cycle both were made in
- * (cycle_id, see RemembersCycle). A record without one — older than the link, or
- * made outside a cycle — is placed by its time, and the answer says so.
+ * (cycle_id, see RemembersCycle). For a record without one — older than the link,
+ * or made outside a cycle — the archive looks for the message that wrote it, by
+ * its own text. Only if there is none is it placed by time, and the answer says so.
  *
  * Every way of not finding is told apart: the record does not exist, its
  * conversation is gone, it belongs to another agent. "Nothing found" for all
@@ -40,18 +44,27 @@ class DialogueArchive
         'message' => Message::class,
     ];
 
-    /** By time: with no message this close, the conversation of that time is gone. */
-    private const NEAR_HOURS = 24;
+    /**
+     * By time: how far a message may be and still be "around then". Short on
+     * purpose: a neighbouring conversation offered in place of a lost one reads
+     * like proof, and is worse than "not stored".
+     */
+    private const NEAR_MINUTES = 60;
 
-    /** The whole answer, shared by the messages in it. */
-    private const PAGE_CHARS  = 12000;
-    private const MESSAGE_MAX = 2000;
+    /** How much of a record's text must be found in a message to call it the source. */
+    private const PROOF_CHARS = 80;
+    private const PROOF_MIN   = 15;
+
+    /** The whole answer, shared by the messages in it: fewer messages, fuller words. */
+    private const PAGE_CHARS = 12000;
 
     /** Rows looked through for one side; most skipped rows are "Continue" nudges. */
     private const SCAN = 300;
 
-    private ?CommandParserInterface $commandParser = null;
     private ?ToolCallParserInterface $toolCallParser = null;
+
+    /** @var array<int, string> */
+    private array $userNames = [];
 
     public function __construct(
         protected Message $messageModel,
@@ -60,14 +73,19 @@ class DialogueArchive
     }
 
     /**
-     * @param string $target "note:12", "episode:3", "person:7", "message:4500"
+     * @param string $target "note:12", "episode:3", "person:7", "message:4500", "time:2026-12-09 14:30"
      * @param int    $before how many messages before the place, $after — after it
      */
     public function read(AiPreset $preset, string $target, int $before, int $after): string
     {
+        if (preg_match('/^\s*time\s*:\s*(.+)$/i', $target, $m)) {
+            return $this->atTime($preset, trim($m[1]), $before, $after);
+        }
+
         if (!preg_match('/^\s*([a-z]+)\s*[:#\s]\s*#?(\d+)\s*$/i', $target, $m)
             || !isset(self::TARGETS[strtolower($m[1])])) {
-            return 'Error: say what to look behind: note:ID, episode:ID, person:ID (a fact about someone) or message:ID.';
+            return 'Error: say what to look behind: note:ID, episode:ID, person:ID (a fact about someone), message:ID '
+                . 'or time:YYYY-MM-DD HH:MM.';
         }
 
         [$word, $id] = [strtolower($m[1]), (int) $m[2]];
@@ -121,34 +139,119 @@ class DialogueArchive
         return $this->render($preset, $cycle->first()->id, $cycle->last()->id, $before, $after, "Where the {$name} came from");
     }
 
+    /** A record without a link: first by its own words, only then by its time. */
     private function byTime(AiPreset $preset, Model $record, string $name, int $before, int $after): string
     {
         $moment = $this->moment($record);
-        $gone   = "The {$name} has no link to a conversation, and no messages from around {$this->when($record)} are stored: "
-            . 'the chat of that time was cleared or deleted, or the record did not come from a conversation.';
+        $source = $moment === null ? null : $this->messageThatWrote($preset, $record, $moment);
 
-        if ($moment === null) {
-            return $gone;
+        if ($source !== null) {
+            return $this->render($preset, $source, $source, $before, $after, "Where the {$name} came from (found by its text)");
         }
 
-        $earlier = $this->messages($preset)->where('created_at', '<=', $moment)
-            ->where('created_at', '>=', $moment->copy()->subHours(self::NEAR_HOURS))->max('id');
-        $nearest = $earlier ?? $this->messages($preset)->where('created_at', '>', $moment)
-            ->where('created_at', '<=', $moment->copy()->addHours(self::NEAR_HOURS))->min('id');
+        [$earlier, $later] = $moment === null ? [null, null] : $this->neighbours($preset, $moment);
+        $nearest = $this->closeTo($moment, $earlier) ?? $this->closeTo($moment, $later);
 
         if ($nearest === null) {
-            return $gone;
+            return "The {$name} has no link to a conversation, and nothing said within an hour of {$this->when($record)} is stored. "
+                . 'Either the chat of that time was cleared or deleted, or the record did not come from a conversation.'
+                . $this->nearestDates($earlier, $later);
         }
 
         return $this->render(
             $preset,
-            (int) $nearest,
-            (int) $nearest,
+            $nearest->id,
+            $nearest->id,
             $before,
             $after,
-            "APPROXIMATE, by time only: the {$name} is dated {$this->when($record)} and has no link to a conversation. "
-                . 'This is what was being said around then; it may not be where the record came from'
+            "APPROXIMATE, by time only — not proof of where it came from. The {$name} is dated {$this->when($record)}, has no link "
+                . 'to a conversation, and no message was found that wrote it. This is what was being said around then'
         );
+    }
+
+    /** [archive]time:2026-12-09 14:30[/archive] */
+    private function atTime(AiPreset $preset, string $when, int $before, int $after): string
+    {
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2})?$/', $when)) {
+            return 'Error: give the time as YYYY-MM-DD HH:MM, or a day as YYYY-MM-DD.';
+        }
+
+        try {
+            $moment = Carbon::parse($when);
+        } catch (\Throwable) {
+            return "Error: {$when} is not a date.";
+        }
+
+        $wholeDay = strlen($when) === 10;
+        [$earlier, $later] = $this->neighbours($preset, $moment);
+
+        // A day starts with its first message; a time is where the talk was then
+        $place = $wholeDay
+            ? ($later !== null && $later->created_at->isSameDay($moment) ? $later : null)
+            : ($this->closeTo($moment, $earlier) ?? $this->closeTo($moment, $later));
+
+        if ($place === null) {
+            return ($wholeDay ? "Nothing said on {$when} is stored." : "Nothing said within an hour of {$when} is stored.")
+                . $this->nearestDates($earlier, $later);
+        }
+
+        return $this->render($preset, $place->id, $place->id, $before, $after, $wholeDay ? "First messages of {$when}" : "Around {$when}");
+    }
+
+    /** @return array{0: ?Message, 1: ?Message} the last message up to the moment, the first after it */
+    private function neighbours(AiPreset $preset, CarbonInterface $moment): array
+    {
+        return [
+            $this->messages($preset)->where('created_at', '<=', $moment)->orderByDesc('created_at')->orderByDesc('id')->first(),
+            $this->messages($preset)->where('created_at', '>', $moment)->orderBy('created_at')->orderBy('id')->first(),
+        ];
+    }
+
+    private function closeTo(?CarbonInterface $moment, ?Message $message): ?Message
+    {
+        return $moment !== null && $message?->created_at !== null
+            && abs($moment->diffInMinutes($message->created_at)) <= self::NEAR_MINUTES ? $message : null;
+    }
+
+    private function nearestDates(?Message $earlier, ?Message $later): string
+    {
+        $dates = array_filter([
+            $earlier === null ? '' : "before it — {$earlier->created_at->format('Y-m-d H:i')} (message:{$earlier->id})",
+            $later === null ? '' : "after it — {$later->created_at->format('Y-m-d H:i')} (message:{$later->id})",
+        ]);
+
+        return $dates === [] ? '' : ' Nearest stored messages: ' . implode(', ', $dates) . '.';
+    }
+
+    /**
+     * The agent's message whose command wrote this record: the record's own words
+     * are in it. That is evidence, unlike closeness in time.
+     */
+    private function messageThatWrote(AiPreset $preset, Model $record, CarbonInterface $moment): ?int
+    {
+        $words = $this->squash((string) ($record instanceof JournalEntry ? $record->summary : $record->content));
+        if (mb_strlen($words) < self::PROOF_MIN) {
+            return null; // too short to prove anything
+        }
+        $words = mb_substr($words, 0, self::PROOF_CHARS);
+
+        $candidates = $this->messages($preset)
+            ->whereIn('role', ['assistant', 'thinking', 'command'])
+            ->whereBetween('created_at', [
+                $moment->copy()->subMinutes(self::NEAR_MINUTES),
+                $moment->copy()->addMinutes(self::NEAR_MINUTES),
+            ])
+            ->orderBy('id')
+            ->limit(self::SCAN)
+            ->cursor();
+
+        foreach ($candidates as $message) {
+            if (str_contains($this->squash($this->text($message)), $words)) {
+                return $message->id;
+            }
+        }
+
+        return null;
     }
 
     /** @return array{from_id: int, to_id: int}|null */
@@ -189,12 +292,14 @@ class DialogueArchive
         $rows    = [...array_reverse($earlier), ...$place, ...$later];
 
         $texts = [];
-        $cap   = max(300, min(self::MESSAGE_MAX, intdiv(self::PAGE_CHARS, max(1, count($rows)))));
+        $cap   = max(300, intdiv(self::PAGE_CHARS, max(1, count($rows))));
+        $cut   = false;
         foreach ($rows as $row) {
             $text = $this->text($row);
             if ($text === '') {
                 continue;
             }
+            $cut     = $cut || mb_strlen($text) > $cap;
             $mark    = $row->id >= $from && $row->id <= $to ? '>>> ' : '';
             $texts[] = "{$mark}#{$row->id} [" . ($row->created_at?->format('Y-m-d H:i') ?? '?') . '] ' . FoldTranscript::headTail($text, $cap);
         }
@@ -203,7 +308,11 @@ class DialogueArchive
             return $title . ': nothing readable is left there.';
         }
 
-        return $title . " (the place is marked >>>):\n\n" . implode("\n\n", $texts)
+        $first = $rows[0]->created_at?->format('Y-m-d H:i') ?? '?';
+        $last  = $rows[count($rows) - 1]->created_at?->format('Y-m-d H:i') ?? '?';
+
+        return $title . ". Messages of {$first} – {$last}, the place is marked >>>:\n\n" . implode("\n\n", $texts)
+            . ($cut ? "\n\nLong messages are cut at \"… [cut] …\"; ask for fewer messages (\" | 1\") to read more of each." : '')
             . "\n\nEarlier: before message:{$rows[0]->id}. Later: after message:{$rows[count($rows) - 1]->id}.";
     }
 
@@ -228,20 +337,79 @@ class DialogueArchive
         return $found;
     }
 
-    /** One message as a fold shows it: calls readable, envelopes and "Continue" nudges gone. */
+    /** One message in the words it was said in; '' for rows that say nothing of their own. */
     private function text(Message $row): string
     {
-        // What the agent said outward is already in its own row
-        if ($row->role === 'system' && ($row->metadata['kind'] ?? null) === Message::KIND_SPEECH) {
+        $kind = $row->metadata['kind'] ?? null;
+
+        // Our own nudges, and the copy of what the agent said, which is in its own row
+        if (($row->role === 'user' && $kind === Message::KIND_CONTINUE)
+            || ($row->role === 'system' && $kind === Message::KIND_SPEECH)) {
             return '';
         }
 
-        // Resolved here, not in the constructor: the parser needs the plugin registry,
-        // and the registry is what builds the archive plugin.
-        $this->commandParser  ??= $this->container->make(CommandParserInterface::class);
+        if (in_array($row->role, ['result', 'system'], true)) {
+            $result = FoldTranscript::cleanResult((string) $row->content);
+
+            return $result === '' ? '' : 'RESULT: ' . $result;
+        }
+
+        $refs = VisionImageStore::refsFromMetadata($row->metadata);
+
+        if ($row->role === 'user') {
+            $words = trim(ImageTrace::withTraces((string) $row->content, $refs));
+            $who   = $row->isRecap()
+                // What was not in view any more is part of understanding what was said next
+                ? 'FOLD — my context was cleared here; of everything above I went on with this recap only'
+                : 'USER' . (($name = $this->userName($row->from_user_id)) !== null ? " ({$name})" : '');
+
+            return $words === '' ? '' : "{$who}: {$words}";
+        }
+
+        $prefix = $row->role === 'thinking' ? 'MY THINKING: ' : 'ME: ';
+        $raw    = $row->metadata['tool_calls_raw'] ?? null;
+        $calls  = is_string($raw) && $raw !== '' ? $this->calls($raw) : '';
+        $words  = $calls !== '' ? $calls : trim(ImageTrace::withTraces((string) $row->content, $refs));
+
+        return $words === '' ? '' : $prefix . $words;
+    }
+
+    /** Provider JSON as what it was: the words next to the calls, and each call in full. */
+    private function calls(string $raw): string
+    {
+        // Resolved here, not in the constructor: parsers may need the plugin
+        // registry, and the registry is what builds the archive plugin.
         $this->toolCallParser ??= $this->container->make(ToolCallParserInterface::class);
 
-        return trim((new FoldTranscript([$row], $this->commandParser, $this->toolCallParser))->compressorText());
+        try {
+            $commands = $this->toolCallParser->parse($raw);
+        } catch (\Throwable) {
+            return '';
+        }
+
+        $lines = [];
+        $aside = json_decode($raw, true)['content'] ?? null;
+        if (is_string($aside) && trim($aside) !== '') {
+            $lines[] = trim($aside);
+        }
+
+        foreach ($commands as $command) {
+            $name    = in_array($command->method, ['', 'execute'], true) ? $command->plugin : "{$command->plugin} {$command->method}";
+            $lines[] = "[{$name}] " . trim($command->content);
+        }
+
+        return implode("\n", $lines);
+    }
+
+    private function userName(?int $id): ?string
+    {
+        if ($id === null) {
+            return null;
+        }
+
+        $this->userNames[$id] ??= (string) User::query()->whereKey($id)->value('name');
+
+        return $this->userNames[$id] ?: null;
     }
 
     // ── Small things ─────────────────────────────────────────────────────────
@@ -249,7 +417,7 @@ class DialogueArchive
     private function messages(AiPreset $preset): Builder
     {
         return $this->messageModel->newQuery()
-            ->select(['id', 'preset_id', 'role', 'content', 'metadata', 'cycle_id', 'created_at'])
+            ->select(['id', 'preset_id', 'from_user_id', 'role', 'content', 'metadata', 'cycle_id', 'created_at'])
             ->where('preset_id', $preset->getId());
     }
 

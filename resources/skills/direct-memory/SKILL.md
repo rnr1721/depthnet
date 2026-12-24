@@ -31,11 +31,11 @@ Every store addresses its items by ID. Search or list first, take the ID from th
 
 ## Where a memory came from
 
-A memory is your retelling; the conversation is what was actually said. `archive` takes the ID of a note (`note:12`), a journal entry (`episode:3`) or a fact about a person (`person:7`) and shows the messages it was made from, with a few on each side. `before` and `after` read on from any message shown.
+A memory is your retelling; the conversation is what was actually said. `archive` takes the ID of a note (`note:12`), a journal entry (`episode:3`) or a fact about a person (`person:7`) and shows the messages it was made from, word for word, with a few on each side. `time:2026-12-09 14:30` opens the chat at a moment instead, for what never became a memory. `before` and `after` read on from any message shown; asking for fewer messages shows long ones more fully.
 
 Worth doing when the exact words matter, when two memories disagree, before correcting a fact you are not sure of, or when a note no longer makes sense by itself. Not worth doing for every recall.
 
-Read its answer closely. *Approximate, by time* means the record has no link and you see only what was being said around then. *No longer stored* means the conversation is gone, not that it never happened. If the source says something other than the memory, correct the memory.
+Read its answer closely. *Approximate, by time* means nothing proves the link: you see only what was being said around then. *Fold* marks where your context was cleared: after it you no longer had what is above. *No longer stored* means the conversation is gone, not that it never happened. If the source says something other than the memory, correct the memory.
 
 ## Keeping memory clean
 

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Contracts\Agent\Plugins\TfIdfDocumentInterface;
+use App\Models\Concerns\RemembersCycle;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -31,6 +32,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class PersonMemory extends Model implements TfIdfDocumentInterface
 {
     use HasFactory;
+    use RemembersCycle;
 
     protected $fillable = [
         'preset_id',

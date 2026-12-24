@@ -131,13 +131,12 @@ class TerminalService implements TerminalServiceInterface
         $pattern  = $promptPattern ?? self::DEFAULT_PROMPT_PATTERN;
         $startAbs = $before['history'] + $before['cursor'];
         $maxWaitMs = max($maxWaitMs, $delayMs);
-        $elapsed  = 0;
+        $startedAt = microtime(true);
         $finished = false;
         $now      = null;
 
         while (true) {
             usleep(self::POLL_MS * 1000);
-            $elapsed += self::POLL_MS;
 
             $now = $this->locate($sandboxId, $user, $timeout);
             if ($now === null) {
@@ -162,7 +161,8 @@ class TerminalService implements TerminalServiceInterface
                 }
             }
 
-            if ($elapsed >= $maxWaitMs) {
+            // Wall clock: each poll also costs a docker exec, not just the sleep
+            if ((microtime(true) - $startedAt) * 1000 >= $maxWaitMs) {
                 break;
             }
         }
@@ -179,7 +179,7 @@ class TerminalService implements TerminalServiceInterface
         $output = $this->limitOutput($output, max(20, $outputLimit));
 
         if (!$finished) {
-            $seconds = round($elapsed / 1000, 1);
+            $seconds = round(microtime(true) - $startedAt, 1);
             $output .= "\n[still running after {$seconds}s — the command has not finished yet. "
                 . 'Look again later with screen (output keeps coming), or send C-c to stop it]';
         }

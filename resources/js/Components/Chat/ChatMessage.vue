@@ -387,7 +387,9 @@ async function openSystemPrompt() {
     const res = await axios.get(`/chat/message/${props.message.id}/system-prompt`);
     systemPromptContent.value = res.data.system_prompt;
   } catch (e) {
-    systemPromptError.value = e.response?.data?.error ?? 'Failed to load system prompt';
+    systemPromptError.value = e.response?.status === 404
+      ? t('chat_system_prompt_none')
+      : (e.response?.data?.error ?? 'Failed to load system prompt');
   } finally {
     systemPromptLoading.value = false;
   }

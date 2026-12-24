@@ -83,6 +83,7 @@ php artisan vectormemory:embed --all               # All presets with embedding 
 php artisan vectormemory:embed --preset=1 --persons --dry-run
 php artisan vectormemory:embed --preset=1 --journal --persons --skills --reembed-unknown  # Re-embed everything with the current model
 
+php artisan messages:clean --dry-run               # Old messages: what the presets' cleanup settings would remove
 php artisan embedding:calibrate 1                  # Measure similarity noise on real memory → relevance floor
 php artisan embedding:calibrate 1 --probe="what do I know about Sergey"
 

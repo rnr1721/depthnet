@@ -39,3 +39,10 @@ Schedule::command('home:poll')
     ->everyMinute()
     ->withoutOverlapping()
     ->runInBackground();
+
+// Old messages of presets that ask for it (keep / drop prompts / delete). Hourly
+// rather than daily: small portions, and a skipped minute costs only an hour.
+Schedule::command('messages:clean')
+    ->hourly()
+    ->withoutOverlapping()
+    ->runInBackground();

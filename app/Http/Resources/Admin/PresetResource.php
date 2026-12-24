@@ -43,6 +43,8 @@ class PresetResource extends JsonResource
             'compressor_preset_id'      => $this->compressor_preset_id,
             'compressor_extended_preset_id' => $this->compressor_extended_preset_id,
             'compaction_watchdog_limit' => $this->compaction_watchdog_limit,
+            'message_cleanup'      => $this->message_cleanup,
+            'message_cleanup_days' => $this->message_cleanup_days,
             'knowledge_formulator_preset_id' => $this->knowledge_formulator_preset_id,
             'cp_context_limit' => $this->cp_context_limit,
             'voice_mp_commands' => $this->voice_mp_commands,

@@ -54,12 +54,12 @@ RUN echo 'alias ll="ls -la"' >> ~/.bashrc \
     && echo 'alias tree="tree -C"' >> ~/.bashrc
 
 # PS1 prompt: user@host:path time $/# (no colors — readable by AI)
-RUN echo 'export PS1=\"\u@\h:\w \t \$ \"' >> ~/.bashrc
+RUN printf '%s\n' 'export PS1="\u@\h:\w \t \\$ "' >> ~/.bashrc
 
 # Welcome message
 RUN echo 'echo "Welcome to AI Sandbox!"' >> ~/.bashrc \
     && echo 'echo "Current user: $(whoami) (UID: $(id -u), GID: $(id -g))"' >> ~/.bashrc \
-    && echo 'echo "Home permissions: $(ls -ld ~ | cut -d\" \" -f1,3,4)"' >> ~/.bashrc \
+    && echo 'echo "Home permissions: $(ls -ld ~ | cut -d" " -f1,3,4)"' >> ~/.bashrc \
     && echo 'echo "Try: git --version, curl --version, sqlite3 --version"' >> ~/.bashrc \
     && echo 'cd /home/sandbox-user 2>/dev/null || true' >> ~/.bashrc
 

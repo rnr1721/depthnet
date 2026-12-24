@@ -108,7 +108,7 @@ class UsagePageTest extends TestCase
         $url  = route('admin.usage.prices.store');
 
         $this->post($url, $this->form())->assertSessionHasNoErrors();
-        $this->post($url, $this->form())->assertSessionHasErrors('effective_from');
+        $this->post($url, $this->form())->assertSessionHasErrors(['effective_from' => 'usage_price_exists']);
         $this->post($url, $this->form(['model' => 'b', 'input' => -1]))->assertSessionHasErrors('input');
         $this->post($url, $this->form(['model' => 'b', 'peak' => ['timezone' => 'Mars/Olympus'] + $peak]))
             ->assertSessionHasErrors('peak.timezone');

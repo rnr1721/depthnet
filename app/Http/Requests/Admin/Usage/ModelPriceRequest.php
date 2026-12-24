@@ -23,6 +23,12 @@ class ModelPriceRequest extends FormRequest
         }
     }
 
+    /** A translation key: the form shows it in the interface language. */
+    public function messages(): array
+    {
+        return ['effective_from.unique' => 'usage_price_exists'];
+    }
+
     public function rules(): array
     {
         $money = ['numeric', 'min:0', 'max:100000'];

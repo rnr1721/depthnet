@@ -132,7 +132,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['close']);
 
-const { t, locale } = useI18n();
+const { t, te, locale } = useI18n();
 
 // Start of today in the app's timezone, so today's calls get priced too
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: props.timezone }).format(new Date()) + 'T00:00';
@@ -184,7 +184,7 @@ const dayName = (iso) => new Intl.DateTimeFormat(locale.value, { weekday: 'short
     .format(new Date(Date.UTC(2024, 0, iso))); // 1 Jan 2024 was a Monday
 
 const list = (text) => text.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-const errors = computed(() => [...new Set(Object.values(form.errors))]);
+const errors = computed(() => [...new Set(Object.values(form.errors))].map((e) => (te(e) ? t(e) : e)));
 
 const submit = () => {
     const options = { preserveScroll: true, onSuccess: () => emit('close') };

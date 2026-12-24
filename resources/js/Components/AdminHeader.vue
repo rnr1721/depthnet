@@ -417,6 +417,7 @@ const systemItems = computed(() => [
   { label: 'presets', href: route('admin.presets.index') },
   { label: 'plugins', href: pluginsLink.value },
   { label: 'engines', href: route('admin.engines.index') },
+  { label: 'usage_title', href: route('admin.usage.index') },
   { label: 'exchange_import_title', href: route('admin.exchange.import.form') },
   ...(page.props.sandboxEnabled ? [{ label: 'hypervisor', href: route('admin.sandboxes.index') }] : []),
 ]);

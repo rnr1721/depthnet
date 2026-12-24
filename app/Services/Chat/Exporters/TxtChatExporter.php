@@ -45,26 +45,22 @@ class TxtChatExporter implements ChatExporterInterface
      * @param array $options
      * @return string
      */
-    public function export($messages, array $options = []): string
+    public function export(iterable $messages, int $total, array $options = []): iterable
     {
-        $output = [];
-
-        $output[] = "Chat Export";
-        $output[] = "Generated: " . now()->format('Y-m-d H:i:s');
-        $output[] = "Total messages: " . $messages->count();
-        $output[] = str_repeat("=", 50);
-        $output[] = "";
+        yield implode("\n", [
+            "Chat Export",
+            "Generated: " . now()->format('Y-m-d H:i:s'),
+            "Total messages: " . $total,
+            str_repeat("=", 50),
+            "",
+        ]);
 
         foreach ($messages as $message) {
             $timestamp = $message->created_at->format('Y-m-d H:i:s');
             $role = $this->formatRole($message->role);
 
-            $output[] = "[{$timestamp}] {$role}:";
-            $output[] = $message->content;
-            $output[] = "";
+            yield "\n[{$timestamp}] {$role}:\n{$message->content}\n";
         }
-
-        return implode("\n", $output);
     }
 
     /**

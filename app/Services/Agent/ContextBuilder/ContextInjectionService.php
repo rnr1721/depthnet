@@ -150,7 +150,7 @@ class ContextInjectionService
             }
 
             if ($data['last_progress_at'] !== null) {
-                $lines[] = 'Last progress: ' . $data['last_progress_at']->diffForHumans();
+                $lines[] = 'Last progress: ' . $data['last_progress_at']->format('Y-m-d H:i');
             }
         }
 
